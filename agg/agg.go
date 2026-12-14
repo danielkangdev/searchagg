@@ -1,0 +1,456 @@
+// Package agg is the query aggregation service: it fans a query out to every
+// shard, hedges slow shards, merges the global top-K, returns partial results
+// with completeness metadata, and coalesces identical in-flight queries.
+package agg
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"sort"
+	"strconv"
+	"sync/atomic"
+	"time"
+
+	"searchagg/coalesce"
+	"searchagg/hedge"
+	"searchagg/metrics"
+	"searchagg/rpc"
+	"searchagg/shard"
+)
+
+type Config struct {
+	Replicas        [][]*rpc.Replica // [shard][replica]
+	K               int
+	DefaultDeadline time.Duration // end-to-end budget inside the aggregator
+	MergeReserve    time.Duration // kept back from the shard deadline for merging
+
+	Hedge                        bool
+	HedgeFloor                   time.Duration
+	InstanceRatio, InstanceBurst float64
+	ShardRatio, ShardBurst       float64
+	SatLimit                     int64 // client-side in-flight cap per replica for extras
+	QueueLimit                   int64 // server-reported in-flight above which no extras go there
+	Breaker                      bool
+
+	Partial    bool
+	MaxMissing int
+
+	Coalesce         bool
+	StallAfter       time.Duration
+	MaxFlightsPerKey int
+	StaleTTL         time.Duration
+	StaleBytes       int
+	DirectFetchRPCs  int64         // pool for direct fetches by stalled waiters, in shard RPCs
+	MinRetryBudget   time.Duration // a joiner retries a shared failure only with this much deadline left
+	// NoFailureIsolation makes joiners inherit a shared failure (the behaviour
+	// before the fix); kept only for the ablation experiment.
+	NoFailureIsolation bool
+
+	RPCLimit   int64 // cap on all shard RPCs in flight from this instance
+	Tombstones *shard.Tombstones
+}
+
+type Hit struct {
+	ID    uint64  `json:"id"`
+	Score float64 `json:"s"`
+	Shard int     `json:"shard"`
+}
+
+// Result is shared between coalesced callers and must not be modified;
+// withRole returns a shallow copy that shares the read-only Hits slice.
+type Result struct {
+	Hits     []Hit   `json:"hits"`
+	Complete bool    `json:"complete"`
+	Covered  int     `json:"covered"`
+	Total    int     `json:"total"`
+	Missing  []int   `json:"missing,omitempty"`
+	Stale    bool    `json:"stale"`
+	AgeMs    float64 `json:"age_ms,omitempty"` // age of a stale result
+	Role     string  `json:"role"`
+	Extras   int     `json:"extras"` // shards where an extra RPC was sent
+	snapshot int64
+}
+
+func (r *Result) Snapshot() int64 { return r.snapshot }
+func (r *Result) Bytes() int      { return 24*len(r.Hits) + 8*len(r.Missing) + 96 }
+
+func (r *Result) withRole(role string) *Result { c := *r; c.Role = role; return &c }
+
+// IncompleteError is returned when more shards are missing than allowed.
+type IncompleteError struct{ Covered, Total int }
+
+func (e *IncompleteError) Error() string {
+	return fmt.Sprintf("agg: only %d/%d shards answered", e.Covered, e.Total)
+}
+
+var ErrDegraded = errors.New("agg: coalescing limit reached and no stale result")
+
+type Aggregator struct {
+	cfg     Config
+	clients []*hedge.ShardClient[rpc.Request, shard.Response]
+	HStats  *hedge.Stats
+	group   *coalesce.Group[*Result]
+	cache   *coalesce.Cache[*Result]
+	rpcs    *coalesce.RPCLimiter
+	direct  *coalesce.RPCLimiter
+	Reg     *metrics.Registry
+
+	Fanouts          atomic.Int64 // fan-outs started (leaders, direct fetches, retries)
+	FanoutsWithExtra atomic.Int64 // fan-outs in which at least one shard sent an extra RPC
+
+	latency  *metrics.Histogram
+	outcomes map[string]*metrics.Counter
+	coal     map[string]*metrics.Counter
+	missing  *metrics.Histogram
+}
+
+func New(cfg Config) *Aggregator {
+	a := &Aggregator{cfg: cfg, HStats: &hedge.Stats{}, Reg: metrics.NewRegistry()}
+	a.rpcs = coalesce.NewRPCLimiter(cfg.RPCLimit)
+	a.direct = coalesce.NewRPCLimiter(cfg.DirectFetchRPCs)
+	a.group = coalesce.NewGroup[*Result](cfg.MaxFlightsPerKey)
+	a.cache = coalesce.NewCache[*Result](cfg.StaleBytes, cfg.StaleTTL)
+
+	inst := hedge.NewBudget(cfg.InstanceRatio, cfg.InstanceBurst)
+	if !cfg.Hedge {
+		inst = hedge.NewBudget(0, 0) // baseline: no extra requests at all
+	}
+	var br *hedge.Breaker
+	if cfg.Breaker {
+		br = &hedge.Breaker{Bucket: 100 * time.Millisecond, FastBuckets: 10, SlowWindow: 60 * time.Second,
+			Ratio: 2, MinSamples: 200, Cooldown: 5 * time.Second}
+	}
+	for s := range cfg.Replicas {
+		reps := cfg.Replicas[s]
+		hr := make([]hedge.Replica[rpc.Request, shard.Response], len(reps))
+		for i, r := range reps {
+			hr[i] = r
+		}
+		tr := hedge.NewLatencyTracker(256, 32, 40*time.Millisecond)
+		floor := cfg.HedgeFloor
+		c := &hedge.ShardClient[rpc.Request, shard.Response]{
+			Replicas:    hr,
+			Budget:      inst,
+			ShardBudget: hedge.NewBudget(cfg.ShardRatio, cfg.ShardBurst),
+			HedgeDelay: func() time.Duration {
+				if d := tr.P95(); d > floor {
+					return d
+				}
+				return floor
+			},
+			SatLimit:     cfg.SatLimit,
+			RPCs:         a.rpcs,
+			Breaker:      br,
+			Tracker:      tr,
+			DisableHedge: !cfg.Hedge,
+			Stats:        a.HStats,
+			PickPrimary: func(s uint64) func(rpc.Request) int {
+				return func(r rpc.Request) int { return int(shard.Mix(r.RID^(s*0x9e3779b97f4a7c15)) % uint64(len(reps))) }
+			}(uint64(s)),
+		}
+		if cfg.QueueLimit > 0 {
+			c.Overloaded = func(i int) bool { return reps[i].Load() >= cfg.QueueLimit }
+		}
+		a.clients = append(a.clients, c)
+	}
+	a.registerMetrics()
+	return a
+}
+
+func (a *Aggregator) registerMetrics() {
+	r := a.Reg
+	a.latency = r.Histogram("agg_request_duration_seconds", "Time from request receipt to response, including timeouts.", metrics.LatencyBuckets)
+	a.outcomes = map[string]*metrics.Counter{}
+	for _, o := range []string{"complete", "partial", "stale", "error"} {
+		a.outcomes[o] = r.Counter("agg_requests_total", "Requests by outcome.", "outcome", o)
+	}
+	a.coal = map[string]*metrics.Counter{}
+	for _, o := range []string{"leader", "joined", "stale", "direct", "late", "busy", "retry", "shared_failure"} {
+		a.coal[o] = r.Counter("agg_coalesce_total", "Coalescing outcomes.", "outcome", o)
+	}
+	a.missing = r.Histogram("agg_missing_shards", "Shards missing per answered query.", []float64{0, 1, 2, 3, 4, 6, 8})
+	st := a.HStats
+	f := func(v interface{ Load() int64 }) func() float64 { return func() float64 { return float64(v.Load()) } }
+	r.CounterFunc("agg_shard_rpcs_total", "Shard RPCs sent.", f(&st.Primaries), "kind", "primary")
+	r.CounterFunc("agg_shard_rpcs_total", "Shard RPCs sent.", f(&st.Extras), "kind", "extra")
+	r.CounterFunc("agg_shard_failovers_total", "Extra RPCs sent because the primary failed.", f(&st.Failovers))
+	r.CounterFunc("agg_hedge_wins_total", "Extra RPCs that answered first.", f(&st.ExtraWins))
+	for reason, v := range map[string]interface{ Load() int64 }{
+		"budget": &st.SuppressedBudget, "saturated": &st.SuppressedSat, "no_target": &st.SuppressedNoTarget,
+		"breaker": &st.SuppressedBreaker, "limiter": &st.SuppressedLimiter,
+	} {
+		r.CounterFunc("agg_hedge_suppressed_total", "Extra RPCs not sent, by reason.", f(v), "reason", reason)
+	}
+	r.CounterFunc("agg_shard_rpcs_shed_total", "Primary RPCs refused by the RPC limiter.", f(&st.ShedPrimaries))
+	r.CounterFunc("agg_fanouts_total", "Fan-outs started.", func() float64 { return float64(a.Fanouts.Load()) })
+	r.CounterFunc("agg_fanouts_with_extra_total", "Fan-outs with at least one extra RPC.", func() float64 { return float64(a.FanoutsWithExtra.Load()) })
+	r.Gauge("agg_rpcs_in_flight", "Shard RPCs in flight.", func() float64 { return float64(a.rpcs.InUse()) })
+	r.Gauge("agg_stale_cache_bytes", "Approximate stale cache size.", func() float64 { return float64(a.cache.Bytes()) })
+}
+
+// fanout queries every shard and merges the global top-K.
+func (a *Aggregator) fanout(ctx context.Context, qh, rid uint64) (*Result, error) {
+	start := time.Now()
+	dl, _ := ctx.Deadline()
+	sctx, cancel := context.WithDeadline(ctx, dl.Add(-a.cfg.MergeReserve))
+	defer cancel()
+	a.Fanouts.Add(1)
+	type sr struct {
+		shard int
+		resp  shard.Response
+		err   error
+		extra bool
+	}
+	n := len(a.clients)
+	ch := make(chan sr, n)
+	req := rpc.Request{QH: qh, RID: rid, K: a.cfg.K}
+	for s := range a.clients {
+		go func(s int) {
+			r, err := a.clients[s].Query(sctx, req)
+			ch <- sr{s, r.Value, err, r.ExtraSent}
+		}(s)
+	}
+	hits := make([]Hit, 0, n*a.cfg.K)
+	var missing []int
+	extras := 0
+	for i := 0; i < n; i++ {
+		r := <-ch
+		if r.extra {
+			extras++
+		}
+		if r.err != nil {
+			missing = append(missing, r.shard)
+			continue
+		}
+		for _, h := range r.resp.Hits {
+			hits = append(hits, Hit{h.ID, h.Score, r.shard})
+		}
+	}
+	sort.Slice(hits, func(i, j int) bool { return hits[i].Score > hits[j].Score })
+	if len(hits) > a.cfg.K {
+		hits = hits[:a.cfg.K]
+	}
+	sort.Ints(missing)
+	if extras > 0 {
+		a.FanoutsWithExtra.Add(1)
+	}
+	res := &Result{Extras: extras, Hits: hits, Complete: len(missing) == 0, Covered: n - len(missing), Total: n, Missing: missing, snapshot: start.UnixNano()}
+	if !res.Complete && (!a.cfg.Partial || len(missing) > a.cfg.MaxMissing) {
+		return nil, &IncompleteError{res.Covered, n}
+	}
+	return res, nil
+}
+
+// Search answers one query. fresh=true marks a time-sensitive query that
+// must not be served from the stale cache.
+func (a *Aggregator) Search(ctx context.Context, q string, rid uint64, fresh bool) (*Result, error) {
+	if _, ok := ctx.Deadline(); !ok {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, a.cfg.DefaultDeadline)
+		defer cancel()
+	}
+	return a.search(ctx, q, rid, fresh, true)
+}
+
+func (a *Aggregator) search(ctx context.Context, q string, rid uint64, fresh, mayRetry bool) (*Result, error) {
+	qh := shard.HashString(q)
+	if !a.cfg.Coalesce {
+		r, err := a.fanout(ctx, qh, rid)
+		if err != nil {
+			return nil, err
+		}
+		return r.withRole("direct"), nil
+	}
+	key := q + "|k=" + strconv.Itoa(a.cfg.K)
+	dl, _ := ctx.Deadline()
+	c, leader, err := a.group.Join(key, func() (*Result, error) {
+		lctx, cancel := context.WithDeadline(context.WithoutCancel(ctx), dl)
+		defer cancel()
+		r, err := a.fanout(lctx, qh, rid)
+		if err == nil && r.Complete {
+			a.cache.Put(key, r) // partial results are never cached
+		}
+		return r, err
+	})
+	if errors.Is(err, coalesce.ErrTooManyFlights) {
+		a.coal["busy"].Inc()
+		return a.fallback(ctx, key, q, qh, rid, fresh, mayRetry, nil)
+	}
+	role := "joined"
+	if leader {
+		role = "leader"
+	}
+	stall := time.NewTimer(a.cfg.StallAfter)
+	defer stall.Stop()
+	select {
+	case <-c.Done():
+		a.coal[role].Inc()
+		r, err := c.Val()
+		if err == nil {
+			return r.withRole(role), nil
+		}
+		if leader {
+			return nil, err // the leader's own attempt: same as without coalescing
+		}
+		a.coal["shared_failure"].Inc()
+		if a.cfg.NoFailureIsolation {
+			return nil, err
+		}
+		return a.isolate(ctx, key, q, rid, fresh, mayRetry, err)
+	case <-stall.C:
+		a.group.ForgetIf(key, c) // only this generation; later arrivals start fresh
+		if leader {
+			a.coal["leader"].Inc()
+			return a.wait(ctx, c, "leader")
+		}
+		return a.fallback(ctx, key, q, qh, rid, fresh, mayRetry, c)
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+// isolate keeps a shared failure from becoming every joiner's failure.
+// Without coalescing each joiner would have made its own attempt, so a
+// joiner gets: a stale result, else ONE retry that goes through the
+// coalescer again (joiners that fail together retry together, as one new
+// flight), if enough of its deadline is left; else the error.
+func (a *Aggregator) isolate(ctx context.Context, key, q string, rid uint64, fresh, mayRetry bool, cause error) (*Result, error) {
+	if r, ok := a.staleFor(key, fresh); ok {
+		return r, nil
+	}
+	dl, _ := ctx.Deadline()
+	if !mayRetry || time.Until(dl) < a.cfg.MinRetryBudget {
+		return nil, cause
+	}
+	a.coal["retry"].Inc()
+	r, err := a.search(ctx, q, rid, fresh, false)
+	if err != nil {
+		return nil, err
+	}
+	return r.withRole("retry-" + r.Role), nil
+}
+
+func (a *Aggregator) staleFor(key string, fresh bool) (*Result, bool) {
+	if fresh {
+		return nil, false
+	}
+	r, ok := a.cache.Get(key)
+	if !ok {
+		return nil, false
+	}
+	r2, ok := a.filterDeleted(r)
+	if !ok {
+		return nil, false
+	}
+	a.coal["stale"].Inc()
+	s := r2.withRole("stale")
+	s.Stale = true
+	s.AgeMs = float64(time.Now().UnixNano()-r2.snapshot) / 1e6
+	return s, true
+}
+
+// fallback for a stalled or refused waiter: stale result, else a bounded
+// direct fetch, else keep waiting on the call it already joined.
+func (a *Aggregator) fallback(ctx context.Context, key, q string, qh, rid uint64, fresh, mayRetry bool, c *coalesce.Call[*Result]) (*Result, error) {
+	if r, ok := a.staleFor(key, fresh); ok {
+		return r, nil
+	}
+	units := int64(len(a.clients))
+	if a.direct.TryAcquire(units) {
+		defer a.direct.Release(units)
+		a.coal["direct"].Inc()
+		r, err := a.fanout(ctx, qh, rid)
+		if err != nil {
+			return nil, err
+		}
+		return r.withRole("direct"), nil
+	}
+	if c == nil {
+		return nil, ErrDegraded
+	}
+	a.coal["late"].Inc()
+	r, err := a.wait(ctx, c, "late")
+	if err != nil && ctx.Err() == nil {
+		a.coal["shared_failure"].Inc()
+		if a.cfg.NoFailureIsolation {
+			return nil, err
+		}
+		return a.isolate(ctx, key, q, rid, fresh, mayRetry, err)
+	}
+	return r, err
+}
+
+func (a *Aggregator) wait(ctx context.Context, c *coalesce.Call[*Result], role string) (*Result, error) {
+	select {
+	case <-c.Done():
+		r, err := c.Val()
+		if err != nil {
+			return nil, err
+		}
+		return r.withRole(role), nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+// filterDeleted drops documents deleted since the result was cached. A stale
+// result that lost any document is not served (ok=false), so a takedown takes
+// effect immediately.
+func (a *Aggregator) filterDeleted(r *Result) (*Result, bool) {
+	if a.cfg.Tombstones == nil {
+		return r, true
+	}
+	for _, h := range r.Hits {
+		if a.cfg.Tombstones.Deleted(h.ID) {
+			return nil, false
+		}
+	}
+	return r, true
+}
+
+// ServeHTTP: GET /search?q=...&rid=...&fresh=1, optional X-Deadline header.
+func (a *Aggregator) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path == "/metrics" {
+		w.Header().Set("Content-Type", "text/plain; version=0.0.4")
+		a.Reg.WriteText(w)
+		return
+	}
+	start := time.Now()
+	ctx := r.Context()
+	if v := r.Header.Get("X-Deadline"); v != "" {
+		if ns, err := strconv.ParseInt(v, 10, 64); err == nil {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithDeadline(ctx, time.Unix(0, ns))
+			defer cancel()
+		}
+	}
+	q := r.URL.Query()
+	rid, _ := strconv.ParseUint(q.Get("rid"), 10, 64)
+	res, err := a.Search(ctx, q.Get("q"), rid, q.Get("fresh") == "1")
+	a.latency.Observe(time.Since(start).Seconds())
+	w.Header().Set("Content-Type", "application/json")
+	if err != nil {
+		a.outcomes["error"].Inc()
+		body := map[string]any{"error": err.Error()}
+		var ie *IncompleteError
+		if errors.As(err, &ie) {
+			body["covered"], body["total"] = ie.Covered, ie.Total
+		}
+		w.WriteHeader(http.StatusServiceUnavailable)
+		json.NewEncoder(w).Encode(body)
+		return
+	}
+	switch {
+	case res.Stale:
+		a.outcomes["stale"].Inc()
+	case res.Complete:
+		a.outcomes["complete"].Inc()
+	default:
+		a.outcomes["partial"].Inc()
+	}
+	a.missing.Observe(float64(res.Total - res.Covered))
+	json.NewEncoder(w).Encode(res)
+}

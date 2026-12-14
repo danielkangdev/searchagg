@@ -1,0 +1,73 @@
+[s-nominal] trace: 2903 requests, 8 outage events, seed 1, 2 CPUs
+baseline           p99   391 (no-outage p95   337 p99   391) | err 6.30% part 0.00% stale 0.00% | rpc/q 64.0 extra 0.00% | cpu mean 30% max 49%
+combined           p99   299 (no-outage p95    77 p99   293) | err 0.00% part 0.45% stale 2.03% | rpc/q 53.9 extra 5.02% | cpu mean 28% max 36%
+[s-qps30] trace: 1661 requests, 8 outage events, seed 1, 2 CPUs
+baseline           p99   391 (no-outage p95   335 p99   391) | err 6.68% part 0.00% stale 0.00% | rpc/q 64.0 extra 0.00% | cpu mean 19% max 38%
+combined           p99   307 (no-outage p95    63 p99   268) | err 0.00% part 0.66% stale 2.23% | rpc/q 52.3 extra 5.05% | cpu mean 18% max 27%
+[s-qps80] trace: 3662 requests, 8 outage events, seed 1, 2 CPUs
+baseline           p99   392 (no-outage p95   336 p99   391) | err 6.42% part 0.00% stale 0.00% | rpc/q 64.0 extra 0.00% | cpu mean 37% max 55%
+combined           p99   282 (no-outage p95    61 p99   268) | err 0.05% part 0.41% stale 0.93% | rpc/q 54.6 extra 5.02% | cpu mean 35% max 44%
+[s-replica-half] trace: 2903 requests, 8 outage events, seed 1, 2 CPUs
+baseline           p99   391 (no-outage p95   317 p99   391) | err 3.51% part 0.00% stale 0.00% | rpc/q 64.0 extra 0.00% | cpu mean 32% max 48%
+combined           p99   246 (no-outage p95    60 p99   230) | err 0.00% part 0.28% stale 0.83% | rpc/q 54.3 extra 5.02% | cpu mean 31% max 39%
+[s-replica-2x] trace: 2903 requests, 8 outage events, seed 1, 2 CPUs
+baseline           p99   392 (no-outage p95   390 p99   392) | err 11.82% part 0.00% stale 0.00% | rpc/q 64.0 extra 0.00% | cpu mean 33% max 50%
+combined           p99   358 (no-outage p95    67 p99   310) | err 0.00% part 1.03% stale 1.52% | rpc/q 54.0 extra 5.02% | cpu mean 29% max 39%
+[s-outage-0] trace: 2903 requests, 0 outage events, seed 1, 2 CPUs
+baseline           p99   391 (no-outage p95   343 p99   391) | err 5.82% part 0.00% stale 0.00% | rpc/q 64.0 extra 0.00% | cpu mean 31% max 45%
+combined           p99   267 (no-outage p95    61 p99   267) | err 0.00% part 0.41% stale 1.14% | rpc/q 54.2 extra 5.02% | cpu mean 30% max 38%
+[s-outage-2x] trace: 2903 requests, 20 outage events, seed 1, 2 CPUs
+baseline           p99   391 (no-outage p95   333 p99   391) | err 7.13% part 0.00% stale 0.00% | rpc/q 64.0 extra 0.00% | cpu mean 33% max 50%
+combined           p99   312 (no-outage p95    59 p99   215) | err 0.00% part 0.65% stale 1.10% | rpc/q 54.2 extra 5.02% | cpu mean 31% max 38%
+[s-reload-3x] trace: 2903 requests, 8 outage events, seed 1, 2 CPUs
+baseline           p99   391 (no-outage p95   360 p99   391) | err 6.37% part 0.00% stale 0.00% | rpc/q 64.0 extra 0.00% | cpu mean 33% max 53%
+combined           p99   350 (no-outage p95   199 p99   344) | err 0.00% part 0.59% stale 3.34% | rpc/q 53.2 extra 5.02% | cpu mean 30% max 40%
+[s-burst-0] trace: 2428 requests, 8 outage events, seed 1, 2 CPUs
+baseline           p99   391 (no-outage p95   336 p99   391) | err 6.55% part 0.00% stale 0.00% | rpc/q 64.0 extra 0.00% | cpu mean 28% max 35%
+combined           p99   241 (no-outage p95    59 p99   229) | err 0.00% part 0.45% stale 0.21% | rpc/q 60.5 extra 5.02% | cpu mean 28% max 37%
+[s-burst-70] trace: 3152 requests, 8 outage events, seed 1, 2 CPUs
+baseline           p99   391 (no-outage p95   339 p99   391) | err 6.54% part 0.00% stale 0.00% | rpc/q 64.0 extra 0.00% | cpu mean 34% max 59%
+combined           p99   285 (no-outage p95   150 p99   267) | err 0.00% part 0.51% stale 3.55% | rpc/q 50.0 extra 5.03% | cpu mean 30% max 38%
+[s-budget-3] trace: 2903 requests, 8 outage events, seed 1, 2 CPUs
+combined           p99   391 (no-outage p95   200 p99   390) | err 0.03% part 1.48% stale 4.44% | rpc/q 52.0 extra 3.03% | cpu mean 27% max 36%
+[s-budget-10] trace: 2903 requests, 8 outage events, seed 1, 2 CPUs
+combined           p99    61 (no-outage p95    52 p99    61) | err 0.00% part 0.00% stale 0.00% | rpc/q 55.3 extra 6.26% | cpu mean 30% max 39%
+[s-nominal] trace: 2832 requests, 10 outage events, seed 2, 2 CPUs
+baseline           p99   392 (no-outage p95   331 p99   391) | err 6.71% part 0.00% stale 0.00% | rpc/q 64.0 extra 0.00% | cpu mean 32% max 51%
+combined           p99   307 (no-outage p95    61 p99   249) | err 0.00% part 0.42% stale 1.41% | rpc/q 53.8 extra 5.03% | cpu mean 29% max 36%
+[s-qps30] trace: 1625 requests, 10 outage events, seed 2, 2 CPUs
+baseline           p99   391 (no-outage p95   341 p99   391) | err 6.65% part 0.00% stale 0.00% | rpc/q 64.0 extra 0.00% | cpu mean 20% max 37%
+combined           p99   356 (no-outage p95   150 p99   352) | err 0.06% part 1.11% stale 2.95% | rpc/q 51.1 extra 5.06% | cpu mean 17% max 23%
+[s-qps80] trace: 3656 requests, 10 outage events, seed 2, 2 CPUs
+baseline           p99   392 (no-outage p95   336 p99   391) | err 6.62% part 0.00% stale 0.00% | rpc/q 64.0 extra 0.00% | cpu mean 38% max 56%
+combined           p99   269 (no-outage p95    62 p99   254) | err 0.00% part 0.55% stale 1.26% | rpc/q 53.5 extra 5.00% | cpu mean 35% max 47%
+[s-replica-half] trace: 2832 requests, 10 outage events, seed 2, 2 CPUs
+baseline           p99   391 (no-outage p95   308 p99   391) | err 3.74% part 0.00% stale 0.00% | rpc/q 64.0 extra 0.00% | cpu mean 31% max 45%
+combined           p99   279 (no-outage p95    59 p99   270) | err 0.00% part 0.39% stale 0.74% | rpc/q 53.9 extra 5.03% | cpu mean 29% max 44%
+[s-replica-2x] trace: 2832 requests, 10 outage events, seed 2, 2 CPUs
+baseline           p99   392 (no-outage p95   390 p99   392) | err 12.25% part 0.00% stale 0.00% | rpc/q 64.0 extra 0.00% | cpu mean 32% max 50%
+combined           p99   390 (no-outage p95    69 p99   307) | err 0.04% part 0.99% stale 1.62% | rpc/q 53.8 extra 5.03% | cpu mean 31% max 41%
+[s-outage-0] trace: 2832 requests, 0 outage events, seed 2, 2 CPUs
+baseline           p99   391 (no-outage p95   335 p99   391) | err 5.90% part 0.00% stale 0.00% | rpc/q 64.0 extra 0.00% | cpu mean 32% max 47%
+combined           p99   282 (no-outage p95    60 p99   282) | err 0.00% part 0.35% stale 0.85% | rpc/q 53.9 extra 5.03% | cpu mean 31% max 39%
+[s-outage-2x] trace: 2832 requests, 18 outage events, seed 2, 2 CPUs
+baseline           p99   392 (no-outage p95   324 p99   391) | err 6.78% part 0.00% stale 0.00% | rpc/q 64.0 extra 0.00% | cpu mean 32% max 46%
+combined           p99   347 (no-outage p95    68 p99   239) | err 0.04% part 0.85% stale 2.08% | rpc/q 53.8 extra 5.03% | cpu mean 30% max 37%
+[s-reload-3x] trace: 2832 requests, 10 outage events, seed 2, 2 CPUs
+baseline           p99   391 (no-outage p95   355 p99   391) | err 6.64% part 0.00% stale 0.00% | rpc/q 64.0 extra 0.00% | cpu mean 31% max 47%
+combined           p99   360 (no-outage p95   220 p99   352) | err 0.00% part 0.74% stale 3.32% | rpc/q 53.0 extra 5.03% | cpu mean 28% max 35%
+[s-burst-0] trace: 2390 requests, 10 outage events, seed 2, 2 CPUs
+baseline           p99   391 (no-outage p95   332 p99   391) | err 6.90% part 0.00% stale 0.00% | rpc/q 64.0 extra 0.00% | cpu mean 27% max 37%
+combined           p99   331 (no-outage p95    59 p99   282) | err 0.04% part 0.71% stale 1.05% | rpc/q 59.5 extra 5.03% | cpu mean 27% max 34%
+[s-burst-70] trace: 3081 requests, 10 outage events, seed 2, 2 CPUs
+baseline           p99   392 (no-outage p95   332 p99   391) | err 6.75% part 0.00% stale 0.00% | rpc/q 64.0 extra 0.00% | cpu mean 33% max 53%
+combined           p99   335 (no-outage p95   122 p99   279) | err 0.03% part 0.68% stale 2.60% | rpc/q 49.7 extra 5.03% | cpu mean 29% max 37%
+[s-budget-3] trace: 2832 requests, 10 outage events, seed 2, 2 CPUs
+combined           p99   391 (no-outage p95   219 p99   391) | err 0.04% part 1.87% stale 4.41% | rpc/q 51.9 extra 3.04% | cpu mean 27% max 34%
+[s-budget-10] trace: 2832 requests, 10 outage events, seed 2, 2 CPUs
+combined           p99    63 (no-outage p95    53 p99    62) | err 0.00% part 0.04% stale 0.04% | rpc/q 55.0 extra 6.13% | cpu mean 29% max 37%
+ALLDONE
+[s-budget-7.5] trace: 2903 requests, 8 outage events, seed 1, 2 CPUs
+combined           p99    62 (no-outage p95    53 p99    62) | err 0.00% part 0.00% stale 0.00% | rpc/q 55.2 extra 6.11% | cpu mean 30% max 38%
+[s-budget-7.5] trace: 2832 requests, 10 outage events, seed 2, 2 CPUs
+combined           p99    66 (no-outage p95    53 p99    63) | err 0.00% part 0.11% stale 0.04% | rpc/q 54.9 extra 6.02% | cpu mean 29% max 38%

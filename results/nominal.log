@@ -1,0 +1,24 @@
+[nominal] trace: 4114 requests, 14 outage events, seed 1, 2 CPUs
+baseline           p99   392 (no-outage p95   342 p99   392) | err 6.61% part 0.00% stale 0.00% | rpc/q 64.0 extra 0.00% | cpu mean 35% max 56%
+hedge              p99   246 (no-outage p95    64 p99   216) | err 0.56% part 0.00% stale 0.00% | rpc/q 67.1 extra 4.83% | cpu mean 38% max 59%
+coalesce           p99   391 (no-outage p95   313 p99   391) | err 5.18% part 0.00% stale 7.12% | rpc/q 51.3 extra 0.00% | cpu mean 29% max 41%
+coalesce-noiso     p99   391 (no-outage p95   315 p99   391) | err 5.66% part 0.00% stale 6.42% | rpc/q 51.2 extra 0.00% | cpu mean 28% max 37%
+partial            p99   392 (no-outage p95   341 p99   391) | err 0.12% part 6.51% stale 0.00% | rpc/q 64.0 extra 0.00% | cpu mean 33% max 53%
+combined           p99   281 (no-outage p95    61 p99   255) | err 0.00% part 0.51% stale 0.97% | rpc/q 55.9 extra 5.01% | cpu mean 29% max 41%
+combined-nocancel  p99   307 (no-outage p95    63 p99   290) | err 0.00% part 0.58% stale 1.24% | rpc/q 55.9 extra 5.02% | cpu mean 29% max 41%
+[nominal] trace: 4079 requests, 13 outage events, seed 2, 2 CPUs
+baseline           p99   391 (no-outage p95   338 p99   391) | err 6.99% part 0.00% stale 0.00% | rpc/q 64.0 extra 0.00% | cpu mean 30% max 51%
+hedge              p99   341 (no-outage p95    59 p99   294) | err 0.76% part 0.00% stale 0.00% | rpc/q 67.2 extra 4.97% | cpu mean 33% max 53%
+coalesce           p99   391 (no-outage p95   322 p99   391) | err 5.42% part 0.00% stale 8.56% | rpc/q 51.0 extra 0.00% | cpu mean 27% max 36%
+coalesce-noiso     p99   391 (no-outage p95   320 p99   391) | err 5.93% part 0.00% stale 7.40% | rpc/q 51.0 extra 0.00% | cpu mean 27% max 38%
+partial            p99   392 (no-outage p95   339 p99   391) | err 0.10% part 6.86% stale 0.00% | rpc/q 64.0 extra 0.00% | cpu mean 32% max 49%
+combined           p99   339 (no-outage p95    75 p99   308) | err 0.02% part 0.74% stale 2.21% | rpc/q 55.5 extra 5.02% | cpu mean 29% max 41%
+combined-nocancel  p99   308 (no-outage p95    59 p99   265) | err 0.02% part 0.54% stale 1.03% | rpc/q 55.8 extra 4.98% | cpu mean 28% max 40%
+[nominal] trace: 4083 requests, 5 outage events, seed 3, 2 CPUs
+baseline           p99   391 (no-outage p95   337 p99   391) | err 6.44% part 0.00% stale 0.00% | rpc/q 64.0 extra 0.00% | cpu mean 31% max 49%
+hedge              p99   329 (no-outage p95    61 p99   324) | err 0.44% part 0.00% stale 0.00% | rpc/q 67.2 extra 4.92% | cpu mean 33% max 52%
+coalesce           p99   391 (no-outage p95   325 p99   391) | err 4.82% part 0.00% stale 7.08% | rpc/q 51.1 extra 0.00% | cpu mean 25% max 35%
+coalesce-noiso     p99   391 (no-outage p95   327 p99   391) | err 5.17% part 0.00% stale 7.37% | rpc/q 50.9 extra 0.00% | cpu mean 25% max 33%
+partial            p99   391 (no-outage p95   339 p99   391) | err 0.02% part 6.42% stale 0.00% | rpc/q 64.0 extra 0.00% | cpu mean 29% max 47%
+combined           p99   308 (no-outage p95    65 p99   298) | err 0.00% part 0.54% stale 1.64% | rpc/q 55.8 extra 5.02% | cpu mean 28% max 39%
+combined-nocancel  p99   342 (no-outage p95    80 p99   335) | err 0.00% part 0.73% stale 1.84% | rpc/q 55.9 extra 5.02% | cpu mean 27% max 41%
