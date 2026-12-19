@@ -129,8 +129,13 @@ seeded closed-loop test (`go test -v -run TestTrackerBias ./hedge`, output in
 tracker as used, 6.26% when recomputing on every sample and 6.18% with a
 4096-sample window (so neither staleness nor sample size explains it), and
 5.07% when the cancelled primary is kept as a right-censored sample and the
-p95 is read from a Kaplan-Meier estimate (`-km`; off by default so earlier
-runs reproduce). The runs comparing 5% and 7.5% budgets with `-km` are in
+p95 is read from a Kaplan-Meier estimate (`-km`, off by default).
+
+This version does not reproduce the earlier runs in `results/` exactly, with
+or without `-km`: the bench now warms up with 256 queries instead of 30,
+measures latency from the scheduled arrival, and the hedge breaker also
+records primaries that ran into the deadline or were cancelled by their
+hedge (as lower bounds), so that it can open when no primary succeeds. The runs comparing 5% and 7.5% budgets with `-km` are in
 `results/overload.sh` (blocks K1, K2, KO).
 
 ## Run

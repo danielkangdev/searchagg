@@ -522,9 +522,13 @@ func (c *ShardClient[Req, Resp]) Query(parent context.Context, req Req) (Result[
 			if !primaryDone {
 				el := time.Since(pstart)
 				if c.Tracker != nil {
-					c.Tracker.ObserveCensored(el)
+					c.Tracker.ObserveCensored(el) // valid for Kaplan-Meier whatever ended it
 				}
-				c.Breaker.Observe(el, time.Now())
+				if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+					// A deadline bounds the latency; a caller that left early
+					// says nothing about it.
+					c.Breaker.Observe(el, time.Now())
+				}
 			}
 			return Result[Resp]{ExtraSent: extraSent}, errors.Join(append(errs, ctx.Err())...)
 		}

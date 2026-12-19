@@ -465,3 +465,22 @@ func TestBreakerOpensWhenNoPrimarySucceeds(t *testing.T) {
 		t.Fatal("breaker allows hedges while every primary times out")
 	}
 }
+
+// A caller that gives up early says nothing about how slow the replica is:
+// only a deadline expiry gives the breaker a lower bound.
+func TestBreakerIgnoresEarlyParentCancel(t *testing.T) {
+	a, b := &fake{delay: time.Hour, name: "a"}, &fake{delay: time.Hour, name: "b"}
+	c := client(a, b)
+	c.HedgeDelay = func() time.Duration { return time.Hour }
+	c.Breaker = &Breaker{Bucket: 10 * time.Millisecond, FastBuckets: 5, SlowWindow: time.Second, Ratio: 2, MinSamples: 1, Cooldown: time.Second}
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() { time.Sleep(5 * time.Millisecond); cancel() }()
+	c.Query(ctx, "q")
+	c.Breaker.mu.Lock()
+	defer c.Breaker.mu.Unlock()
+	for _, n := range c.Breaker.counts {
+		if n != 0 {
+			t.Fatal("early cancellation recorded as a latency")
+		}
+	}
+}
