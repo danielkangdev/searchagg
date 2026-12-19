@@ -1,6 +1,6 @@
 #!/bin/sh
 # Overload, ablation and hedge-delay runs, in blocks of under 10 minutes each.
-# Usage: sh results/overload.sh BLOCK    (BLOCK = N1 N2 N3 O1 O2 F C K1 K2 KO)
+# Usage: sh results/overload.sh BLOCK    (BLOCK = N1 N2 N3 O1 O2 F C M K1 K2 KO)
 # Writes results/laptop/<tag>-seed<N>.json and one log per block.
 # Every number in these files is from a simulated cluster on one machine.
 set -e
@@ -32,6 +32,8 @@ O2) run -seed 3 $Q $P -max-concurrency 18 -exp baseline,combined,admit,nofailove
 F) for s in 1 2 3; do run -seed $s $Q -phases 26s@22 -hang 0 -err 0 -slow 0 -max-concurrency 18 -exp baseline,combined,protect -tag nofault; done ;;
 # queue cap sweep: admission must also beat a short queue
 C) for s in 1 2 3; do for c in 4 8; do run -seed $s $Q $P -max-concurrency $c -exp combined,protect -tag overload-cap$c; done; done ;;
+# admission signal: per-replica window mean instead of the default minimum
+M) for s in 1 2 3; do run -seed $s $Q $P -max-concurrency 18 -admit-mean -exp admit,protect -tag overload-mean; done ;;
 # hedge delay with censored primaries (-km), budgets 5% and 7.5%, original model
 K1) for s in 1 2; do for b in 0.05 0.075; do
       run -seed $s $S -exp combined -budget $b -tag k-budget-$b

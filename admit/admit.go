@@ -7,14 +7,15 @@
 // slow replicas, reloads and the fan-out itself, which shedding cannot fix
 // (DAGOR, SoCC '18; Breakwater, OSDI '20).
 //
-// Signal: in each window, every replica's mean reported delay, then the
-// median over the replicas that reported. The median needs most of the
-// cluster to be queueing, so one stuck replica, which hedging handles, does
-// not shed every query. The window minimum (CoDel's choice, Config.Mean =
-// false) was tried first and rejected: the limit itself makes the shard
-// queues drain between bursts of fan-outs, so almost every window holds a
-// request that found a free worker, and the minimum stayed under the target
-// while most requests waited (bench, seed 11; see the README).
+// Signal: in each window, every replica's smallest reported delay (as in
+// CoDel, a burst that drains within the window does not count, a standing
+// queue does), then the median over the replicas that reported (Quantile).
+// The median needs most of the cluster to be queueing, so one stuck replica,
+// which hedging handles, does not shed every query. Config.Mean uses each
+// replica's mean delay instead. The minimum lets the limit rise further
+// during an overload (the limit itself lets the shard queues drain between
+// bursts of fan-outs), which admits more: on seed 11 it answered more queries
+// within the deadline than the mean, with slower answers (see the README).
 //
 // Update, once per window with at least one report:
 //   - signal <= Target: limit += Increase, but only if the window's peak in

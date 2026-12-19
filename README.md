@@ -83,7 +83,12 @@ succeed only with probability (1-p)^K, as DAGOR (SoCC '18) points out).
 The signal is the queueing delay that the shards report with each reply
 (`X-Queue-Delay`), not response time, which also grows with slow replicas and
 reloads that shedding cannot fix (DAGOR; Breakwater, OSDI '20). Per 500 ms
-window: each replica's mean delay, then the median over replicas. The limit
+window: each replica's smallest delay (CoDel's window minimum), then the
+median over replicas. A request that expires in a queue gets no reply, so,
+once a replica has shown that it queues, an expiry counts as a wait of at
+least the time the request was out; otherwise a collapse would leave only
+the lucky requests to report. A 503 reports the full queue's estimated wait.
+The limit
 on fan-outs in flight grows by 2 per window below a 50 ms target (5% of the
 deadline), only while at least half of it is in use, and is multiplied by
 max(1 - 0.5 x excess/target, 0.5) above it (Breakwater's rule). A shed query
@@ -93,12 +98,17 @@ a 503 from an overloaded replica.
 
 Choices made on seed 11 only, on a cloud machine whose numbers are not
 published here:
-- Window minimum (CoDel) rejected: the limit itself lets the shard queues
-  drain between bursts of fan-outs, so nearly every window held one request
-  that found a free worker; the minimum stayed under target and the limit
-  kept rising during the overload.
-- Targets of 25 and 100 ms rejected: 25 ms still shed after the overload
-  ended; 100 ms behaved like the minimum.
+- Window minimum against window mean (`-admit-mean`): the limit itself lets
+  the shard queues drain between bursts of fan-outs, so the minimum stays
+  lower and the limit rises further during the overload. That admits more
+  queries, and in repeated runs more of them were answered within the
+  deadline, though more slowly, than with the mean. The minimum was first
+  rejected on that mechanism alone; after the expiry and warm-up fixes the
+  measurements favoured it, and it is the default. Block M of
+  `results/overload.sh` compares both on seeds 1-3.
+- Targets: 25 ms (with the mean) answered as many queries with fewer errors
+  but no more goodput; 100 ms admitted slightly more at higher latency. 50 ms
+  (5% of the deadline) was kept.
 - 90th percentile over replicas instead of the median (a query needs 15 of 16
   shards): lower tail latency for admitted queries but less goodput; kept as
   `-admit-quantile`, not the default.
