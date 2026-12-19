@@ -797,6 +797,7 @@ func main() {
 	flag.Float64Var(&p.Admit.Max, "admit-max", 1024, "admission: largest limit")
 	flag.Float64Var(&p.Admit.Increase, "admit-increase", 2, "admission: limit added per window below target")
 	flag.Float64Var(&p.Admit.Beta, "admit-beta", 0.5, "admission: cut per unit of relative excess delay")
+	flag.Float64Var(&p.Admit.Quantile, "admit-quantile", 0.5, "admission: quantile over replicas of their window delays")
 	flag.BoolVar(&p.Admit.Mean, "admit-mean", true, "admission: per-replica window mean (false: minimum)")
 	flag.BoolVar(&p.KM, "km", false, "hedge delay: keep primaries cancelled by a hedge as censored samples (Kaplan-Meier p95)")
 	phases := flag.String("phases", "", "arrival rates over time as length@qps,... (replaces -qps, -dur and the burst)")

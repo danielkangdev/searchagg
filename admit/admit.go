@@ -44,6 +44,9 @@ type Config struct {
 	// Mean uses each replica's mean delay in the window; false uses its
 	// minimum (see the package comment).
 	Mean bool
+	// Quantile over the replicas that reported, of their window delays;
+	// 0 means the median.
+	Quantile float64
 }
 
 // Controller is safe for concurrent use.
@@ -110,7 +113,11 @@ func (c *Controller) roll(now time.Time) {
 	}
 	if len(got) > 0 {
 		sort.Slice(got, func(i, j int) bool { return got[i] < got[j] })
-		sig := got[len(got)/2]
+		q := c.cfg.Quantile
+		if q <= 0 || q > 1 {
+			q = 0.5
+		}
+		sig := got[min(int(q*float64(len(got))), len(got)-1)]
 		c.signal.Store(int64(sig))
 		if sig <= c.cfg.Target {
 			if float64(c.peak) >= c.limit/2 {
