@@ -116,6 +116,12 @@ type Faults struct {
 type Stats struct {
 	Requests, Rejected, Canceled atomic.Int64
 	BusyNanos, WastedNanos       atomic.Int64 // wasted = time spent after the caller gave up
+
+	// Queueing model only (Server.Workers > 0).
+	WorkerNanos       atomic.Int64 // time requests held a worker
+	WorkerWastedNanos atomic.Int64 // the part held by requests that were then cancelled
+	QueueNanos        atomic.Int64 // time requests waited for a worker
+	ExpiredInQueue    atomic.Int64 // requests that gave up before getting a worker
 }
 
 type Server struct {
@@ -123,13 +129,38 @@ type Server struct {
 	Index          *Index
 	Median         time.Duration
 	Sigma          float64
-	MaxConcurrency int64
-	CheckCancel    bool // stop work when the request is cancelled or past deadline
-	Faults         *Faults
-	Phase          time.Duration
-	Stats          *Stats
+	MaxConcurrency int64 // requests admitted at once, waiting ones included; more get a 503
+	// Workers is the number of requests served at once. Others wait in FIFO
+	// order, so latency grows with load and the replica has a real capacity of
+	// Workers / mean service time. 0 keeps the original model, in which service
+	// time does not depend on load.
+	Workers     int
+	CheckCancel bool // stop work when the request is cancelled or past deadline
+	Faults      *Faults
+	Phase       time.Duration
+	Stats       *Stats
 
 	inflight atomic.Int64
+	slotOnce sync.Once
+	slots    chan struct{}
+}
+
+// acquireWorker waits for a free worker. It returns false, without holding a
+// worker, if ctx ends first. Blocked channel senders are served in FIFO order.
+func (s *Server) acquireWorker(ctx context.Context) bool {
+	s.slotOnce.Do(func() { s.slots = make(chan struct{}, s.Workers) })
+	t0 := time.Now()
+	defer func() { s.Stats.QueueNanos.Add(int64(time.Since(t0))) }()
+	select {
+	case s.slots <- struct{}{}:
+		if ctx.Err() == nil {
+			return true
+		}
+		<-s.slots // both were ready: do not serve a request nobody waits for
+	case <-ctx.Done():
+	}
+	s.Stats.ExpiredInQueue.Add(1)
+	return false
 }
 
 func (s *Server) reloading(now time.Time) bool {
@@ -214,6 +245,30 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 
+	if s.Workers > 0 {
+		// Without cancellation checks a request keeps its place in the queue
+		// and is served even if its caller has gone.
+		wctx := ctx
+		if !s.CheckCancel {
+			wctx = context.WithoutCancel(ctx)
+		}
+		if !s.acquireWorker(wctx) {
+			s.Stats.Canceled.Add(1)
+			http.Error(w, "cancelled", http.StatusGatewayTimeout)
+			return
+		}
+		held := time.Now()
+		defer func() {
+			<-s.slots
+			d := int64(time.Since(held))
+			s.Stats.WorkerNanos.Add(d)
+			if ctx.Err() != nil {
+				s.Stats.WorkerWastedNanos.Add(d)
+			}
+		}()
+	}
+
+	began := time.Now() // service starts here; equal to start without a queue
 	d, hang, fail := s.serviceTime(rid, start)
 	if fail {
 		http.Error(w, "replica error", http.StatusInternalServerError)
@@ -226,7 +281,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "cancelled", http.StatusGatewayTimeout)
 		return
 	}
-	if remain := d - time.Since(start); remain > 0 {
+	if remain := d - time.Since(began); remain > 0 {
 		if s.CheckCancel {
 			t := time.NewTimer(remain)
 			select {

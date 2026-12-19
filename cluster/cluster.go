@@ -16,6 +16,7 @@ type Options struct {
 	Median           time.Duration
 	Sigma            float64
 	MaxConcurrency   int64
+	Workers          int // per replica; 0 = service time independent of load (see shard.Server)
 	CheckCancel      bool
 	Faults           *shard.Faults
 	Seed             uint64
@@ -51,7 +52,7 @@ func Start(o Options) (*Cluster, error) {
 			srv := &shard.Server{
 				Shard: s, Replica: r, Index: ix,
 				Median: o.Median, Sigma: o.Sigma,
-				MaxConcurrency: o.MaxConcurrency, CheckCancel: o.CheckCancel,
+				MaxConcurrency: o.MaxConcurrency, Workers: o.Workers, CheckCancel: o.CheckCancel,
 				Faults: o.Faults, Stats: c.Stats,
 			}
 			if o.Faults != nil && o.Faults.ReloadPeriod > 0 {
