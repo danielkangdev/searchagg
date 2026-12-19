@@ -578,9 +578,14 @@ func run(e expCfg, p params, tr []arrival, sched []outage) (map[string]any, []ou
 	}
 	var recallPartial, ndcgPartial, lossAnswered []float64
 	for _, o := range outs {
-		// With distinct queries the reference top-10 is computed per request;
-		// complete answers equal it, so only partial ones are checked.
-		if o.Status == "error" || o.Status == "shed" || p.Uniform && o.Status != "partial" {
+		if o.Status == "error" || o.Status == "shed" {
+			continue
+		}
+		// With distinct queries the reference top-10 is computed per request,
+		// which is slow; a complete answer equals it, so it counts as no loss
+		// without the check.
+		if p.Uniform && o.Status == "complete" {
+			lossAnswered = append(lossAnswered, 0)
 			continue
 		}
 		in := ref(o.Query)
