@@ -392,10 +392,19 @@ func TestShedQueryIsNotRetried(t *testing.T) {
 	c := start(t, cluster.Options{})
 	cfg := baseCfg(c)
 	cfg.Coalesce, cfg.Admission = true, admission1()
+	cfg.MinRetryBudget = 10 * time.Millisecond
 	a := New(cfg)
-	_, err := a.isolate(context.Background(), a.key("q"), "q", 1, false, true, ErrShed)
+	// Enough deadline for a retry: only the kind of error decides.
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	_, err := a.isolate(ctx, a.key("q"), "q", 1, false, true, ErrShed)
 	if !errors.Is(err, ErrShed) || a.Fanouts.Load() != 0 || c.Stats.Requests.Load() != 0 {
 		t.Fatalf("err %v, fan-outs %d, shard requests %d", err, a.Fanouts.Load(), c.Stats.Requests.Load())
+	}
+	// Any other shared failure is retried once, under the same conditions.
+	r, err := a.isolate(ctx, a.key("q"), "q", 1, false, true, &IncompleteError{0, 8})
+	if err != nil || a.Fanouts.Load() != 1 || !strings.HasPrefix(r.Role, "retry-") {
+		t.Fatalf("other error not retried: %+v %v, fan-outs %d", r, err, a.Fanouts.Load())
 	}
 }
 
