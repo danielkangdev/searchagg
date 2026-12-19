@@ -414,6 +414,13 @@ func run(e expCfg, p params, tr []arrival, sched []outage) (map[string]any, []ou
 			st.Extras.Load() - st.Failovers.Load(), st.ExtraWins.Load() - st.FailoverWins.Load(), st.SuppressedBreaker.Load(), lim}
 	}
 	samples = append(samples, take())
+	// Without /proc/stat the machine CPU reads as 0 and the host-health check
+	// would pass silently; record it so the run counts as invalid.
+	_, tot := machineCPU()
+	machineOK := tot > 0
+	if !machineOK {
+		fmt.Fprintln(os.Stderr, "warning: machine CPU unavailable (no /proc/stat); host health cannot be checked")
+	}
 	go func() {
 		tk := time.NewTicker(time.Second)
 		defer tk.Stop()
@@ -637,6 +644,7 @@ func run(e expCfg, p params, tr []arrival, sched []outage) (map[string]any, []ou
 		"experiment": e.Name, "tag": p.Tag, "seed": p.Seed, "queries": len(outs),
 		"outage_events":        len(sched),
 		"cpu":                  map[string]float64{"mean": cpu, "p95_1s": pct(sortedCPU, .95), "max_1s": pct(sortedCPU, 1)},
+		"machine_cpu_ok":       machineOK,
 		"machine_cpu":          map[string]float64{"mean": machineMean, "p95_1s": pct(machinePerSec, .95), "max_1s": pct(machinePerSec, 1)},
 		"sched_lag_ms":         map[string]float64{"p50": pct(lags, .5), "p99": pct(lags, .99), "max": pct(lags, 1)},
 		"send_lag_ms":          sendLag(outs, func(outcome) bool { return true }),

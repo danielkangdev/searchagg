@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"sort"
 	"strconv"
@@ -257,7 +258,10 @@ func (a *Aggregator) registerMetrics() {
 		r.CounterFunc("agg_admission_total", "Fan-outs by admission decision.", f(&a.Admit.Shed), "decision", "shed")
 		r.Gauge("agg_admission_limit", "Limit on fan-outs in flight.", a.Admit.Limit)
 		r.Gauge("agg_admission_signal_seconds", "Last window's queueing delay signal.", func() float64 {
-			d, _ := a.Admit.Signal()
+			d, ok := a.Admit.Signal()
+			if !ok {
+				return math.NaN() // no report yet
+			}
 			return d.Seconds()
 		})
 	}

@@ -425,7 +425,7 @@ func TestShedIsA503CountedApart(t *testing.T) {
 	rec = httptest.NewRecorder()
 	a.ServeHTTP(rec, httptest.NewRequest("GET", "/metrics", nil))
 	m := rec.Body.String()
-	for _, want := range []string{`agg_requests_total{outcome="shed"} 1`, `agg_requests_total{outcome="error"} 0`, `agg_admission_total{decision="shed"} 1`} {
+	for _, want := range []string{"agg_admission_signal_seconds NaN", `agg_requests_total{outcome="shed"} 1`, `agg_requests_total{outcome="error"} 0`, `agg_admission_total{decision="shed"} 1`} {
 		if !strings.Contains(m, want) {
 			t.Fatalf("metrics missing %q", want)
 		}
