@@ -104,7 +104,8 @@ type outcome struct {
 	AgeMs   float64
 	Hits    []agg.Hit
 	Query   string
-	Injured int // max shards down in an outage overlapping this request
+	Injured int           // max shards down in an outage overlapping this request
+	SendLag time.Duration // how late the request was sent after its scheduled arrival
 }
 
 func trace(p params) []arrival {
@@ -263,6 +264,17 @@ func latencyStats(os []outcome, keep func(outcome) bool) map[string]float64 {
 	return map[string]float64{"n": float64(len(xs)), "p50": pct(xs, .5), "p95": pct(xs, .95), "p99": pct(xs, .99), "p999": pct(xs, .999)}
 }
 
+func sendLag(os []outcome, keep func(outcome) bool) map[string]float64 {
+	var xs []float64
+	for _, o := range os {
+		if keep(o) {
+			xs = append(xs, float64(o.SendLag)/1e6)
+		}
+	}
+	sort.Float64s(xs)
+	return map[string]float64{"p50": pct(xs, .5), "p99": pct(xs, .99), "max": pct(xs, 1)}
+}
+
 func readCoal(a *agg.Aggregator) map[string]float64 {
 	coal := map[string]float64{}
 	var mb strings.Builder
@@ -339,14 +351,30 @@ func run(e expCfg, p params, tr []arrival, sched []outage) (map[string]any, []ou
 	base := "http://" + ln.Addr().String()
 	client := &http.Client{Timeout: 3 * time.Second, Transport: &http.Transport{MaxIdleConnsPerHost: 512, DisableCompression: true}}
 
-	// Warm connections and the latency trackers with distinct queries.
-	for i := 0; i < 30; i++ {
-		resp, err := client.Get(base + "/search?q=warm" + strconv.Itoa(i) + "&rid=" + strconv.Itoa(1_000_000+i))
-		if err == nil {
-			io.Copy(io.Discard, resp.Body)
-			resp.Body.Close()
-		}
+	// Warm connections and the latency trackers with distinct queries: 256
+	// fan-outs fill each shard's 256-sample tracker, so the trace does not
+	// start on the initial 40 ms hedge delay (it is first recomputed after 32
+	// samples). Eight at a time keeps the queueing model below capacity.
+	warm := make(chan int)
+	var wwg sync.WaitGroup
+	for w := 0; w < 8; w++ {
+		wwg.Add(1)
+		go func() {
+			defer wwg.Done()
+			for i := range warm {
+				resp, err := client.Get(base + "/search?q=warm" + strconv.Itoa(i) + "&rid=" + strconv.Itoa(1_000_000+i))
+				if err == nil {
+					io.Copy(io.Discard, resp.Body)
+					resp.Body.Close()
+				}
+			}
+		}()
 	}
+	for i := 0; i < 256; i++ {
+		warm <- i
+	}
+	close(warm)
+	wwg.Wait()
 	// Reset counters so the trace is measured without the warm-up.
 	for _, v := range []interface{ Store(int64) }{
 		&a.HStats.Primaries, &a.HStats.Extras, &a.HStats.Failovers, &a.HStats.ExtraWins, &a.HStats.FailoverWins,
@@ -434,8 +462,11 @@ func run(e expCfg, p params, tr []arrival, sched []outage) (map[string]any, []ou
 			if ar.Fresh {
 				u += "&fresh=1"
 			}
-			st := time.Now()
-			o := outcome{RID: ar.RID, At: ar.At, Burst: ar.Burst, Query: ar.Query}
+			// Latency counts from the scheduled arrival, so a late generator
+			// cannot hide delay (no coordinated omission); the lateness itself
+			// is reported as send lag.
+			st := t0.Add(ar.At)
+			o := outcome{RID: ar.RID, At: ar.At, Burst: ar.Burst, Query: ar.Query, SendLag: time.Since(st)}
 			resp, err := client.Get(u)
 			if err != nil {
 				o.Status, o.Latency = "error", time.Since(st)
@@ -499,7 +530,7 @@ func run(e expCfg, p params, tr []arrival, sched []outage) (map[string]any, []ou
 			otherRates = append(otherRates, r)
 		}
 	}
-	phases := phaseStats(p.Phases, outs, series)
+	phases := phaseStats(p.Phases, outs, series, p.Deadline)
 	for i, ph := range p.Phases {
 		var in []float64
 		for j, at := range lagAt {
@@ -604,6 +635,7 @@ func run(e expCfg, p params, tr []arrival, sched []outage) (map[string]any, []ou
 		"cpu":                  map[string]float64{"mean": cpu, "p95_1s": pct(sortedCPU, .95), "max_1s": pct(sortedCPU, 1)},
 		"machine_cpu":          map[string]float64{"mean": machineMean, "p95_1s": pct(machinePerSec, .95), "max_1s": pct(machinePerSec, 1)},
 		"sched_lag_ms":         map[string]float64{"p50": pct(lags, .5), "p99": pct(lags, .99), "max": pct(lags, 1)},
+		"send_lag_ms":          sendLag(outs, func(outcome) bool { return true }),
 		"latency_ms":           latencyStats(outs, func(outcome) bool { return true }),
 		"latency_ms_no_outage": latencyStats(outs, func(o outcome) bool { return o.Injured == 0 }),
 		"latency_ms_ok":        latencyStats(outs, func(o outcome) bool { return o.Status != "error" && o.Status != "shed" }),
@@ -654,8 +686,9 @@ func run(e expCfg, p params, tr []arrival, sched []outage) (map[string]any, []ou
 }
 
 // phaseStats splits a run by the phase in which each request arrived. Goodput
-// counts every answer (complete, partial or stale) that arrived in time.
-func phaseStats(phases []phase, outs []outcome, series [][]float64) []map[string]float64 {
+// counts answers (complete, partial or stale) that arrived within the
+// deadline, measured from the scheduled arrival.
+func phaseStats(phases []phase, outs []outcome, series [][]float64, deadline time.Duration) []map[string]float64 {
 	var res []map[string]float64
 	for i, ph := range phases {
 		n, good := 0, 0
@@ -671,7 +704,7 @@ func phaseStats(phases []phase, outs []outcome, series [][]float64) []map[string
 			m["n_"+o.Status]++
 			sec := int(o.At / time.Second)
 			total[sec]++
-			if o.Status != "error" && o.Status != "shed" {
+			if o.Status != "error" && o.Status != "shed" && o.Latency <= deadline {
 				good++
 				answered[sec]++
 			}
@@ -680,6 +713,8 @@ func phaseStats(phases []phase, outs []outcome, series [][]float64) []map[string
 		m["n"] = float64(n)
 		m["offered_qps"], m["goodput_qps"] = float64(n)/secs, float64(good)/secs
 		ok := latencyStats(outs, func(o outcome) bool { return in(o) && o.Status != "error" && o.Status != "shed" })
+		sl := sendLag(outs, in)
+		m["send_lag_p99"], m["send_lag_max"] = sl["p99"], sl["max"]
 		m["ok_p50"], m["ok_p95"], m["ok_p99"] = ok["p50"], ok["p95"], ok["p99"]
 		// Samples cover the second before their timestamp.
 		rpcs, hedges := 0.0, 0.0
@@ -818,9 +853,9 @@ func main() {
 			e.Name, lat["p99"], no["p95"], no["p99"], 100*rate["error"], 100*rate["shed"], 100*rate["partial"], 100*rate["stale"],
 			rp["per_query"], 100*rp["extra_over_primary"], 100*cpu["mean"], 100*cpu["max_1s"], 100*res["machine_cpu"].(map[string]float64)["max_1s"], res["sched_lag_ms"].(map[string]float64)["p99"])
 		for _, m := range res["phases"].([]map[string]float64) {
-			fmt.Printf("    %3.0f-%3.0fs offered %4.0f goodput %4.0f/s (partial %4.0f, shed %4.0f) | ok p50 %4.0f p95 %4.0f p99 %4.0f | hedges %.1f%% | settle %.0fs | cpu max %.0f%% lag p99 %.1fms\n",
+			fmt.Printf("    %3.0f-%3.0fs offered %4.0f goodput %4.0f/s (partial %4.0f, shed %4.0f) | ok p50 %4.0f p95 %4.0f p99 %4.0f | hedges %.1f%% | settle %.0fs | cpu max %.0f%% lag p99 %.1fms send lag p99 %.1fms\n",
 				m["from_s"], m["to_s"], m["offered_qps"], m["goodput_qps"], m["n_partial"]/(m["to_s"]-m["from_s"]), m["n_shed"]/(m["to_s"]-m["from_s"]),
-				m["ok_p50"], m["ok_p95"], m["ok_p99"], 100*m["hedge_per_s"]/math.Max(m["rpc_per_s"]-m["hedge_per_s"], 1), m["settle_s"], 100*m["machine_cpu_max"], m["lag_p99"])
+				m["ok_p50"], m["ok_p95"], m["ok_p99"], 100*m["hedge_per_s"]/math.Max(m["rpc_per_s"]-m["hedge_per_s"], 1), m["settle_s"], 100*m["machine_cpu_max"], m["lag_p99"], m["send_lag_p99"])
 		}
 		runtime.GC()
 		time.Sleep(2 * time.Second)

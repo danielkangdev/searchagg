@@ -41,12 +41,26 @@ func TestPhaseStatsGoodputAndSettling(t *testing.T) {
 	for i := 0; i < 200; i++ {
 		at := time.Duration(i) * 100 * time.Millisecond
 		st := "complete"
+		lat := 50 * time.Millisecond
 		if at >= 10*time.Second && at < 14*time.Second {
 			st = "error" // the second phase needs 4 s to settle
 		}
-		outs = append(outs, outcome{At: at, Status: st, Latency: 50 * time.Millisecond})
+		if at >= 14*time.Second && at < 15*time.Second && i%2 == 0 {
+			lat = 2 * time.Second // answered, but after the deadline: not goodput
+		}
+		outs = append(outs, outcome{At: at, Status: st, Latency: lat})
 	}
-	r := phaseStats(ps, outs, nil)
+	r := phaseStats(ps, outs, nil, time.Second)
+	if r[1]["settle_s"] != 5 {
+		t.Fatalf("settle_s = %v, want 5 (late answers do not count)", r[1]["settle_s"])
+	}
+	if r[0]["goodput_qps"] != 10 || r[1]["goodput_qps"] != 5.5 || r[1]["offered_qps"] != 10 {
+		t.Fatalf("goodput: %v", r)
+	}
+	for i := range outs {
+		outs[i].Latency = 50 * time.Millisecond
+	}
+	r = phaseStats(ps, outs, nil, time.Second)
 	if r[0]["goodput_qps"] != 10 || r[1]["goodput_qps"] != 6 || r[1]["offered_qps"] != 10 {
 		t.Fatalf("goodput: %v", r)
 	}

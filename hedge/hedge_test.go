@@ -438,3 +438,30 @@ func TestNoFailoverOnMatchingError(t *testing.T) {
 		t.Fatalf("got %+v %v", r, err)
 	}
 }
+
+// In a total collapse no primary succeeds. The breaker must still see the
+// primaries that ran into the deadline, or it never has enough samples to
+// open and keeps allowing hedges.
+func TestBreakerOpensWhenNoPrimarySucceeds(t *testing.T) {
+	a, b := &fake{delay: ms(2), name: "a"}, &fake{delay: ms(2), name: "b"}
+	c := client(a, b)
+	c.ShardDeadline = 30 * time.Millisecond
+	c.HedgeDelay = func() time.Duration { return time.Hour } // no hedges: primaries only
+	c.Breaker = &Breaker{Bucket: 10 * time.Millisecond, FastBuckets: 5, SlowWindow: time.Second,
+		Ratio: 2, MinSamples: 5, Cooldown: time.Second}
+	for i := 0; i < 40; i++ { // healthy baseline of about 2 ms
+		if _, err := c.Query(context.Background(), "q"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a.delay, b.delay = time.Hour, time.Hour
+	var wg sync.WaitGroup
+	for i := 0; i < 20; i++ {
+		wg.Add(1)
+		go func() { defer wg.Done(); c.Query(context.Background(), "q") }()
+	}
+	wg.Wait()
+	if c.Breaker.Allow(time.Now()) {
+		t.Fatal("breaker allows hedges while every primary times out")
+	}
+}

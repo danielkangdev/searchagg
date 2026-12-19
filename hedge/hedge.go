@@ -132,7 +132,10 @@ func (b *Breaker) roll(now time.Time) {
 	}
 }
 
-// Observe records one successful primary latency.
+// Observe records one primary latency: a successful one, or a lower bound
+// for a primary that never answered (cancelled by its hedge or by the
+// deadline). Without the bounds, a total collapse leaves the breaker with
+// too few samples to judge, and it keeps allowing hedges.
 func (b *Breaker) Observe(d time.Duration, now time.Time) {
 	if b == nil {
 		return
@@ -485,9 +488,13 @@ func (c *ShardClient[Req, Resp]) Query(parent context.Context, req Req) (Result[
 			}
 			if r.err == nil {
 				won := r.replica == extraReplica
-				if won && !primaryDone && c.Tracker != nil {
+				if won && !primaryDone {
 					// The primary is cancelled: it took longer than this.
-					c.Tracker.ObserveCensored(time.Since(pstart))
+					el := time.Since(pstart)
+					if c.Tracker != nil {
+						c.Tracker.ObserveCensored(el)
+					}
+					c.Breaker.Observe(el, time.Now())
 				}
 				if won {
 					c.Stats.ExtraWins.Add(1)
@@ -512,8 +519,12 @@ func (c *ShardClient[Req, Resp]) Query(parent context.Context, req Req) (Result[
 			timerC = nil
 			tryExtra(false)
 		case <-ctx.Done():
-			if !primaryDone && c.Tracker != nil {
-				c.Tracker.ObserveCensored(time.Since(pstart))
+			if !primaryDone {
+				el := time.Since(pstart)
+				if c.Tracker != nil {
+					c.Tracker.ObserveCensored(el)
+				}
+				c.Breaker.Observe(el, time.Now())
 			}
 			return Result[Resp]{ExtraSent: extraSent}, errors.Join(append(errs, ctx.Err())...)
 		}

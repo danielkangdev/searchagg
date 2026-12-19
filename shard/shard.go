@@ -277,7 +277,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	began := time.Now() // service starts here; equal to start without a queue
-	d, hang, fail := s.serviceTime(rid, start)
+	d, hang, fail := s.serviceTime(rid, began) // faults as of service start, after any queueing
 	if fail {
 		http.Error(w, "replica error", http.StatusInternalServerError)
 		return
@@ -310,5 +310,5 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(Response{Shard: s.Shard, Replica: s.Replica, Version: s.version(start), Hits: hits})
+	json.NewEncoder(w).Encode(Response{Shard: s.Shard, Replica: s.Replica, Version: s.version(began), Hits: hits})
 }
