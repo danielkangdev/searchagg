@@ -4,14 +4,17 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"searchagg/admit"
 	"searchagg/cluster"
+	"searchagg/rpc"
 	"searchagg/shard"
 )
 
@@ -463,5 +466,66 @@ func TestNoFailoverOnOverloadRejection(t *testing.T) {
 	}
 	if a.HStats.Failovers.Load() != 0 || a.HStats.FailoversSkipped.Load() == 0 {
 		t.Fatalf("failovers %d skipped %d", a.HStats.Failovers.Load(), a.HStats.FailoversSkipped.Load())
+	}
+}
+
+// In a collapse every admitted request expires in the shard queues, so no
+// reply carries a queueing delay. The limit must still fall: once a replica
+// has shown that it queues, an expiry without a reply counts as a wait of at
+// least the time the request was out.
+func TestLimitFallsWhenEveryRequestExpires(t *testing.T) {
+	var hang atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if hang.Load() {
+			<-r.Context().Done() // never answers
+			return
+		}
+		w.Header().Set("X-Queue-Delay", "0")
+		w.Write([]byte(`{"hits":[]}`))
+	}))
+	defer srv.Close()
+	adm := admit.New(admit.Config{Target: 5 * time.Millisecond, Window: time.Hour, Initial: 32, Min: 1, Max: 64, Increase: 1, Beta: 0.5, Mean: true}, 3)
+	reps := make([]reporting, 3)
+	for i := range reps {
+		reps[i] = newReporting(&rpc.Replica{Base: srv.URL, Client: srv.Client()}, i, adm)
+	}
+	call := func(i int) error {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+		defer cancel()
+		_, err := reps[i].Call(ctx, rpc.Request{})
+		return err
+	}
+	for i := range reps {
+		if err := call(i); err != nil {
+			t.Fatal(err)
+		}
+	}
+	hang.Store(true)
+	for i := range reps {
+		if call(i) == nil {
+			t.Fatal("hung replica answered")
+		}
+	}
+	// Close the window: each replica's mean wait is now about (0 + 20ms)/2.
+	adm.TryAcquire(time.Now().Add(2 * time.Hour))
+	if d, ok := adm.Signal(); !ok || d < 8*time.Millisecond || adm.Limit() >= 32 {
+		t.Fatalf("signal %v (ok %v), limit %.1f: expiries did not count", d, ok, adm.Limit())
+	}
+}
+
+// Before a replica has replied with a queueing delay (no queue in the shard
+// model, or not yet seen), an expiry is not a queueing sample: a hung
+// replica must not look like a queue.
+func TestExpiryIgnoredWithoutQueue(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { <-r.Context().Done() }))
+	defer srv.Close()
+	adm := admit.New(admit.Config{Target: 5 * time.Millisecond, Window: time.Hour, Initial: 32, Min: 1, Max: 64, Increase: 1, Beta: 0.5}, 1)
+	p := newReporting(&rpc.Replica{Base: srv.URL, Client: srv.Client()}, 0, adm)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
+	p.Call(ctx, rpc.Request{})
+	cancel()
+	adm.TryAcquire(time.Now().Add(2 * time.Hour))
+	if _, ok := adm.Signal(); ok || adm.Limit() != 32 {
+		t.Fatalf("expiry counted without a queue: limit %.1f", adm.Limit())
 	}
 }

@@ -152,7 +152,7 @@ func New(cfg Config) *Aggregator {
 		for i, r := range reps {
 			hr[i] = r
 			if a.Admit != nil {
-				hr[i] = reporting{r, idx, a.Admit}
+				hr[i] = newReporting(r, idx, a.Admit)
 			}
 			idx++
 		}
@@ -192,16 +192,36 @@ func New(cfg Config) *Aggregator {
 }
 
 // reporting passes the queueing delay a replica reports to admission control.
+//
+// A request that expires in a shard queue gets no reply, so in a collapse,
+// when nearly all do, the reports would come only from the requests that
+// found a worker: the same survivorship bias as a latency tracker that drops
+// cancelled requests. So once a replica has replied with a delay (it has a
+// queue), a request to it that ends by its deadline without a reply counts
+// as a wait of at least the time it was out. A hung replica produces the
+// same samples; the median over replicas keeps one such replica from
+// deciding. Requests cancelled for other reasons (a hedge won, the caller
+// left) say nothing about the queue and are not counted.
 type reporting struct {
-	r   *rpc.Replica
-	idx int
-	adm *admit.Controller
+	r      *rpc.Replica
+	idx    int
+	adm    *admit.Controller
+	queued *atomic.Bool // the replica has reported a queueing delay
+}
+
+func newReporting(r *rpc.Replica, idx int, adm *admit.Controller) reporting {
+	return reporting{r, idx, adm, &atomic.Bool{}}
 }
 
 func (p reporting) Call(ctx context.Context, req rpc.Request) (shard.Response, error) {
+	start := time.Now()
 	resp, meta, err := p.r.CallMeta(ctx, req)
-	if meta.HasQueueDelay {
+	switch {
+	case meta.HasQueueDelay:
+		p.queued.Store(true)
 		p.adm.Observe(p.idx, meta.QueueDelay, time.Now())
+	case err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) && p.queued.Load():
+		p.adm.Observe(p.idx, time.Since(start), time.Now())
 	}
 	return resp, err
 }
