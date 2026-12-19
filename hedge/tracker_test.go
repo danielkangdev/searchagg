@@ -35,13 +35,21 @@ func TestQuantile95HeavyCensoring(t *testing.T) {
 	if got := quantile95(s); got != 4 {
 		t.Fatalf("got %v, want 4", got)
 	}
-	// One censored sample in the middle: KM moves the 5% point up.
+	// Ten censored samples in the middle (51..60): survival is 0.5 after
+	// 50, then falls by 1/40 per event; it first drops below 5% at the 37th
+	// event after the censoring, 97. Uncensored, the answer would be 96.
 	var xs []sample
 	for i := 1; i <= 100; i++ {
-		xs = append(xs, sample{time.Duration(i), i == 50})
+		xs = append(xs, sample{time.Duration(i), i > 50 && i <= 60})
+	}
+	if got := quantile95(xs); got != 97 {
+		t.Fatalf("got %v, want 97", got)
+	}
+	for i := range xs {
+		xs[i].censored = false
 	}
 	if got := quantile95(xs); got != 96 {
-		t.Fatalf("got %v, want 96", got)
+		t.Fatalf("uncensored: got %v, want 96", got)
 	}
 }
 
