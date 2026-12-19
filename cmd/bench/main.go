@@ -18,6 +18,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"runtime/pprof"
 	"sort"
 	"strconv"
 	"strings"
@@ -43,6 +44,7 @@ type params struct {
 	Tag                    string
 	Shards                 int
 	Median                 time.Duration // median simulated service time
+	Deadline               time.Duration // end-to-end deadline of a query
 	MaxMissing             int           // shards a partial answer may lack
 	Workers                int           // per replica; 0 = original model, service time independent of load
 	MaxConcurrency         int64         // requests a replica admits at once, waiting ones included
@@ -197,6 +199,28 @@ func cpuSeconds() float64 {
 	return tv(ru.Utime) + tv(ru.Stime)
 }
 
+// machineCPU returns busy and total CPU time of the whole machine (inside a
+// container: of the virtual machine that runs it). It also sees the load of
+// other processes, which cpuSeconds does not. Zeros when unavailable.
+func machineCPU() (busy, total float64) {
+	b, err := os.ReadFile("/proc/stat")
+	if err != nil {
+		return 0, 0
+	}
+	line, _, _ := strings.Cut(string(b), "\n")
+	for i, f := range strings.Fields(line) {
+		v, err := strconv.ParseFloat(f, 64)
+		if i == 0 || err != nil || i > 8 { // "cpu" label; guest time is already in user time
+			continue
+		}
+		total += v
+		if i != 4 && i != 5 { // idle, iowait
+			busy += v
+		}
+	}
+	return busy, total
+}
+
 func pct(xs []float64, p float64) float64 {
 	if len(xs) == 0 {
 		return 0
@@ -280,7 +304,7 @@ func run(e expCfg, p params, tr []arrival, sched []outage) (map[string]any, []ou
 	defer c.Close()
 	a := agg.New(agg.Config{
 		Replicas: c.Replicas, K: 10,
-		DefaultDeadline: 400 * time.Millisecond, MergeReserve: 10 * time.Millisecond,
+		DefaultDeadline: p.Deadline, MergeReserve: 10 * time.Millisecond,
 		Hedge: e.Hedge, HedgeFloor: 15 * time.Millisecond,
 		InstanceRatio: p.Budget, InstanceBurst: 64, ShardRatio: 0.2, ShardBurst: 4,
 		SatLimit: 16, QueueLimit: p.MaxConcurrency * 3 / 4, Breaker: true,
@@ -323,7 +347,7 @@ func run(e expCfg, p params, tr []arrival, sched []outage) (map[string]any, []ou
 
 	type sample struct {
 		t                                    time.Duration
-		cpu                                  float64
+		cpu, busy, total                     float64
 		rpc, hedges, hedgeWins, breakerBlock int64
 	}
 	var samples []sample
@@ -334,7 +358,8 @@ func run(e expCfg, p params, tr []arrival, sched []outage) (map[string]any, []ou
 	cpu0 := cpuSeconds()
 	take := func() sample {
 		st := a.HStats
-		return sample{time.Since(t0), cpuSeconds(), st.Primaries.Load() + st.Extras.Load(),
+		busy, total := machineCPU()
+		return sample{time.Since(t0), cpuSeconds(), busy, total, st.Primaries.Load() + st.Extras.Load(),
 			st.Extras.Load() - st.Failovers.Load(), st.ExtraWins.Load() - st.FailoverWins.Load(), st.SuppressedBreaker.Load()}
 	}
 	samples = append(samples, take())
@@ -355,6 +380,7 @@ func run(e expCfg, p params, tr []arrival, sched []outage) (map[string]any, []ou
 	// Scheduling lag: how late a 5 ms sleep ends. Service times are sleeps, so
 	// a large lag means the machine, not the model, is setting the latency.
 	var lags []float64
+	var lagAt []time.Duration
 	lagDone := make(chan struct{})
 	go func() {
 		defer close(lagDone)
@@ -367,6 +393,7 @@ func run(e expCfg, p params, tr []arrival, sched []outage) (map[string]any, []ou
 			s0 := time.Now()
 			time.Sleep(5 * time.Millisecond)
 			lags = append(lags, float64(time.Since(s0)-5*time.Millisecond)/1e6)
+			lagAt = append(lagAt, s0.Sub(t0))
 		}
 	}()
 
@@ -423,21 +450,21 @@ func run(e expCfg, p params, tr []arrival, sched []outage) (map[string]any, []ou
 	close(stopSampler)
 	<-samplerDone
 	<-lagDone
-	sort.Float64s(lags)
 	for i := range outs {
 		outs[i].Injured = injured(sched, outs[i].At, outs[i].At+outs[i].Latency)
 	}
 
 	// Per-second series: CPU share, RPCs, hedges, hedge wins, breaker blocks.
 	var series [][]float64
-	var cpuPerSec, burstRates, otherRates []float64
+	var cpuPerSec, machinePerSec, burstRates, otherRates []float64
 	for i := 1; i < len(samples); i++ {
 		x, y := samples[i-1], samples[i]
 		dt := (y.t - x.t).Seconds()
 		cu := (y.cpu - x.cpu) / (dt * float64(runtime.NumCPU()))
 		r := float64(y.rpc-x.rpc) / dt
-		series = append(series, []float64{y.t.Seconds(), cu, r, float64(y.hedges - x.hedges), float64(y.hedgeWins - x.hedgeWins), float64(y.breakerBlock - x.breakerBlock)})
+		series = append(series, []float64{y.t.Seconds(), cu, r, float64(y.hedges - x.hedges), float64(y.hedgeWins - x.hedgeWins), float64(y.breakerBlock - x.breakerBlock), (y.busy - x.busy) / math.Max(y.total-x.total, 1)})
 		cpuPerSec = append(cpuPerSec, cu)
+		machinePerSec = append(machinePerSec, series[len(series)-1][6])
 		mid := y.t - 500*time.Millisecond
 		if p.BurstQPS > 0 && mid >= p.BurstAt && mid < p.BurstAt+p.BurstLen {
 			burstRates = append(burstRates, r)
@@ -445,8 +472,27 @@ func run(e expCfg, p params, tr []arrival, sched []outage) (map[string]any, []ou
 			otherRates = append(otherRates, r)
 		}
 	}
+	phases := phaseStats(p.Phases, outs, series)
+	for i, ph := range p.Phases {
+		var in []float64
+		for j, at := range lagAt {
+			if at >= ph.From && at < ph.To {
+				in = append(in, lags[j])
+			}
+		}
+		sort.Float64s(in)
+		phases[i]["lag_p50"], phases[i]["lag_p99"] = pct(in, .5), pct(in, .99)
+		for _, c := range series {
+			if mid := c[0] - 0.5; mid >= ph.From.Seconds() && mid < ph.To.Seconds() {
+				phases[i]["machine_cpu_max"] = math.Max(phases[i]["machine_cpu_max"], c[6])
+			}
+		}
+	}
+	sort.Float64s(lags)
 	sortedCPU := append([]float64(nil), cpuPerSec...)
 	sort.Float64s(sortedCPU)
+	machineMean := mean(machinePerSec)
+	sort.Float64s(machinePerSec)
 
 	counts := map[string]int{}
 	for _, o := range outs {
@@ -529,6 +575,7 @@ func run(e expCfg, p params, tr []arrival, sched []outage) (map[string]any, []ou
 		"experiment": e.Name, "tag": p.Tag, "seed": p.Seed, "queries": len(outs),
 		"outage_events":        len(sched),
 		"cpu":                  map[string]float64{"mean": cpu, "p95_1s": pct(sortedCPU, .95), "max_1s": pct(sortedCPU, 1)},
+		"machine_cpu":          map[string]float64{"mean": machineMean, "p95_1s": pct(machinePerSec, .95), "max_1s": pct(machinePerSec, 1)},
 		"sched_lag_ms":         map[string]float64{"p50": pct(lags, .5), "p99": pct(lags, .99), "max": pct(lags, 1)},
 		"latency_ms":           latencyStats(outs, func(outcome) bool { return true }),
 		"latency_ms_no_outage": latencyStats(outs, func(o outcome) bool { return o.Injured == 0 }),
@@ -568,8 +615,8 @@ func run(e expCfg, p params, tr []arrival, sched []outage) (map[string]any, []ou
 			"partial_n": float64(len(recallPartial)), "partial_recall10": mean(recallPartial), "partial_ndcg10": mean(ndcgPartial),
 			"answered_recall_loss": mean(lossAnswered),
 		},
-		"phases":     phaseStats(p.Phases, outs, series),
-		"per_second": series, // [t_s, cpu, rpc/s, hedges, hedge wins, breaker blocks]
+		"phases":     phases,
+		"per_second": series, // [t_s, cpu, rpc/s, hedges, hedge wins, breaker blocks, machine cpu]
 	}
 	return res, outs, nil
 }
@@ -672,11 +719,13 @@ func main() {
 	flag.StringVar(&p.Tag, "tag", "nominal", "scenario label")
 	flag.IntVar(&p.Shards, "shards", 64, "index shards (3 replicas each, 1000 documents per shard)")
 	flag.DurationVar(&p.Median, "median", 12*time.Millisecond, "median simulated service time")
+	flag.DurationVar(&p.Deadline, "deadline", 400*time.Millisecond, "end-to-end deadline of a query")
 	flag.IntVar(&p.MaxMissing, "max-missing", 3, "shards a partial answer may lack")
 	flag.IntVar(&p.Workers, "workers", 0, "requests a replica serves at once, the rest queue (0 = service time independent of load)")
 	flag.Int64Var(&p.MaxConcurrency, "max-concurrency", 64, "requests a replica admits at once, waiting ones included")
 	flag.BoolVar(&p.Uniform, "uniform", false, "distinct queries instead of a Zipf mix with a hot key")
 	phases := flag.String("phases", "", "arrival rates over time as length@qps,... (replaces -qps, -dur and the burst)")
+	prof := flag.String("cpuprofile", "", "write a CPU profile of all runs to this file")
 	only := flag.String("exp", "", "comma-separated experiment names (default all)")
 	outDir := flag.String("out", "results", "output directory")
 	flag.Parse()
@@ -688,6 +737,15 @@ func main() {
 			os.Exit(2)
 		}
 		p.Dur, p.QPS, p.BurstQPS = p.Phases[len(p.Phases)-1].To, 0, 0
+	}
+	if *prof != "" {
+		f, err := os.Create(*prof)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		pprof.StartCPUProfile(f)
+		defer pprof.StopCPUProfile()
 	}
 	os.MkdirAll(*outDir, 0o755)
 	tr := trace(p)
@@ -716,13 +774,13 @@ func main() {
 		rate := res["rate"].(map[string]float64)
 		rp := res["rpc"].(map[string]float64)
 		cpu := res["cpu"].(map[string]float64)
-		fmt.Printf("%-18s p99 %5.0f (no-outage p95 %5.0f p99 %5.0f) | err %.2f%% part %.2f%% stale %.2f%% | rpc/q %.1f extra %.2f%% | cpu mean %.0f%% max %.0f%% lag p99 %.1fms\n",
+		fmt.Printf("%-18s p99 %5.0f (no-outage p95 %5.0f p99 %5.0f) | err %.2f%% part %.2f%% stale %.2f%% | rpc/q %.1f extra %.2f%% | cpu mean %.0f%% max %.0f%% (machine max %.0f%%) lag p99 %.1fms\n",
 			e.Name, lat["p99"], no["p95"], no["p99"], 100*rate["error"], 100*rate["partial"], 100*rate["stale"],
-			rp["per_query"], 100*rp["extra_over_primary"], 100*cpu["mean"], 100*cpu["max_1s"], res["sched_lag_ms"].(map[string]float64)["p99"])
+			rp["per_query"], 100*rp["extra_over_primary"], 100*cpu["mean"], 100*cpu["max_1s"], 100*res["machine_cpu"].(map[string]float64)["max_1s"], res["sched_lag_ms"].(map[string]float64)["p99"])
 		for _, m := range res["phases"].([]map[string]float64) {
-			fmt.Printf("    %3.0f-%3.0fs offered %4.0f goodput %4.0f/s (partial %4.0f) | ok p50 %4.0f p95 %4.0f p99 %4.0f | hedges %.1f%% | settle %.0fs\n",
+			fmt.Printf("    %3.0f-%3.0fs offered %4.0f goodput %4.0f/s (partial %4.0f) | ok p50 %4.0f p95 %4.0f p99 %4.0f | hedges %.1f%% | settle %.0fs | cpu max %.0f%% lag p99 %.1fms\n",
 				m["from_s"], m["to_s"], m["offered_qps"], m["goodput_qps"], m["n_partial"]/(m["to_s"]-m["from_s"]),
-				m["ok_p50"], m["ok_p95"], m["ok_p99"], 100*m["hedge_per_s"]/math.Max(m["rpc_per_s"]-m["hedge_per_s"], 1), m["settle_s"])
+				m["ok_p50"], m["ok_p95"], m["ok_p99"], 100*m["hedge_per_s"]/math.Max(m["rpc_per_s"]-m["hedge_per_s"], 1), m["settle_s"], 100*m["machine_cpu_max"], m["lag_p99"])
 		}
 		runtime.GC()
 		time.Sleep(2 * time.Second)
