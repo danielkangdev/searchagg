@@ -3,14 +3,23 @@
 # Usage: sh results/overload.sh BLOCK    (BLOCK = N1 N2 N3 O1 O2 F C M K1 K2 KO)
 # Writes results/laptop/<tag>-seed<N>.json and one log per block.
 # Every number in these files is from a simulated cluster on one machine.
+#
+# Run order and expected time (from a timed check with short traces; a run of
+# the 26 s overload trace takes about 40 s with warm-up, a 40 s original-model
+# run about 45 s): N1 N2 N3 about 6.5 min each, O1 7, O2 3.5, F 6, C 8, M 4,
+# K1 6, K2 3, KO 4; about 65 min in all, plus about 30 s per block to build
+# the bench in a fresh container. Blocks are independent; any order works.
 set -e
 cd "$(dirname "$0")/.."
-OUT=results/laptop
-B=/tmp/bench
+OUT=${OUT:-results/laptop}
+B=${B:-/tmp/bench}
+# EXTRA is appended to every run; only for a quick check of the script,
+# e.g. OUT=/tmp/smoke EXTRA="-phases 2s@10" sh results/overload.sh O1
+EXTRA=${EXTRA:-}
 mkdir -p $OUT
 [ -x $B ] || go build -o $B ./cmd/bench
 LOG=$OUT/block-$1.log
-run() { echo "== $*" >> $LOG; $B "$@" -out $OUT >> $LOG 2>&1; }
+run() { echo "== $*" >> $LOG; $B "$@" $EXTRA -out $OUT >> $LOG 2>&1; }
 
 # Queueing model calibrated for overload (README, "Overload"): 16 shards x 3
 # replicas, 2 workers each, median service 120 ms, deadline 1 s, distinct
