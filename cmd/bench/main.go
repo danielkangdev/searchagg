@@ -31,8 +31,6 @@ import (
 	"searchagg/shard"
 )
 
-const nShards = 64
-
 type params struct {
 	QPS, BurstQPS          float64
 	Dur, BurstAt, BurstLen time.Duration
@@ -43,6 +41,36 @@ type params struct {
 	OutageDur              time.Duration
 	Budget                 float64 // instance hedge budget ratio
 	Tag                    string
+	Shards                 int
+	Median                 time.Duration // median simulated service time
+	MaxMissing             int           // shards a partial answer may lack
+	Workers                int           // per replica; 0 = original model, service time independent of load
+	MaxConcurrency         int64         // requests a replica admits at once, waiting ones included
+	Uniform                bool          // draw queries uniformly from a large set, so coalescing cannot absorb load
+	Phases                 []phase       // replaces QPS and Dur when set
+}
+
+// phase is a part of the trace with its own arrival rate.
+type phase struct {
+	From, To time.Duration
+	QPS      float64
+}
+
+// parsePhases reads "15s@110,20s@330": length@qps, one after the other.
+func parsePhases(v string) ([]phase, error) {
+	var out []phase
+	var at time.Duration
+	for _, f := range strings.Split(v, ",") {
+		l, q, ok := strings.Cut(f, "@")
+		d, err1 := time.ParseDuration(l)
+		qps, err2 := strconv.ParseFloat(q, 64)
+		if !ok || err1 != nil || err2 != nil || d <= 0 || qps <= 0 {
+			return nil, fmt.Errorf("bad phase %q, want length@qps", f)
+		}
+		out = append(out, phase{at, at + d, qps})
+		at += d
+	}
+	return out, nil
 }
 
 type arrival struct {
@@ -79,9 +107,21 @@ func trace(p params) []arrival {
 	zipf := rand.NewZipf(rng, 1.2, 1, 19999)
 	var out []arrival
 	var rid uint64
-	for t := 0.0; t < p.Dur.Seconds(); t += rng.ExpFloat64() / p.QPS {
-		rid++
-		out = append(out, arrival{At: time.Duration(t * float64(time.Second)), Query: "q" + strconv.FormatUint(zipf.Uint64(), 10), RID: rid, Fresh: rng.Float64() < 0.05})
+	query := func() string {
+		if p.Uniform {
+			return "u" + strconv.FormatInt(rng.Int63n(1e9), 10)
+		}
+		return "q" + strconv.FormatUint(zipf.Uint64(), 10)
+	}
+	phases := p.Phases
+	if len(phases) == 0 {
+		phases = []phase{{0, p.Dur, p.QPS}}
+	}
+	for _, ph := range phases {
+		for t := ph.From.Seconds(); t < ph.To.Seconds(); t += rng.ExpFloat64() / ph.QPS {
+			rid++
+			out = append(out, arrival{At: time.Duration(t * float64(time.Second)), Query: query(), RID: rid, Fresh: rng.Float64() < 0.05})
+		}
 	}
 	if p.BurstQPS > 0 {
 		b0 := p.BurstAt.Seconds()
@@ -117,7 +157,7 @@ func outages(p params) []outage {
 			k = 6
 		}
 		from := time.Duration(t * float64(time.Second))
-		out = append(out, outage{from, from + p.OutageDur, rng.Perm(nShards)[:k]})
+		out = append(out, outage{from, from + p.OutageDur, rng.Perm(p.Shards)[:min(k, p.Shards)]})
 	}
 	return out
 }
@@ -136,6 +176,7 @@ type expCfg struct {
 	Name                               string
 	Hedge, Coalesce, Partial, NoCancel bool
 	NoIsolation                        bool
+	Extra                              bool // runs only when named with -exp
 }
 
 var experiments = []expCfg{
@@ -146,6 +187,7 @@ var experiments = []expCfg{
 	{Name: "partial", Partial: true},
 	{Name: "combined", Hedge: true, Coalesce: true, Partial: true},
 	{Name: "combined-nocancel", Hedge: true, Coalesce: true, Partial: true, NoCancel: true},
+	{Name: "nohedge", Coalesce: true, Partial: true, Extra: true}, // combined without hedging
 }
 
 func cpuSeconds() float64 {
@@ -228,9 +270,9 @@ func run(e expCfg, p params, tr []arrival, sched []outage) (map[string]any, []ou
 		},
 	}
 	c, err := cluster.Start(cluster.Options{
-		Shards: nShards, Replicas: 3, Docs: 64000,
-		Median: 12 * time.Millisecond, Sigma: 0.5,
-		MaxConcurrency: 64, CheckCancel: !e.NoCancel, Faults: faults, Seed: uint64(p.Seed),
+		Shards: p.Shards, Replicas: 3, Docs: 1000 * p.Shards,
+		Median: p.Median, Sigma: 0.5,
+		MaxConcurrency: p.MaxConcurrency, Workers: p.Workers, CheckCancel: !e.NoCancel, Faults: faults, Seed: uint64(p.Seed),
 	})
 	if err != nil {
 		return nil, nil, err
@@ -241,8 +283,8 @@ func run(e expCfg, p params, tr []arrival, sched []outage) (map[string]any, []ou
 		DefaultDeadline: 400 * time.Millisecond, MergeReserve: 10 * time.Millisecond,
 		Hedge: e.Hedge, HedgeFloor: 15 * time.Millisecond,
 		InstanceRatio: p.Budget, InstanceBurst: 64, ShardRatio: 0.2, ShardBurst: 4,
-		SatLimit: 16, QueueLimit: 48, Breaker: true,
-		Partial: e.Partial, MaxMissing: 3,
+		SatLimit: 16, QueueLimit: p.MaxConcurrency * 3 / 4, Breaker: true,
+		Partial: e.Partial, MaxMissing: p.MaxMissing,
 		Coalesce: e.Coalesce, StallAfter: 150 * time.Millisecond, MaxFlightsPerKey: 2,
 		StaleTTL: 5 * time.Minute, StaleBytes: 32 << 20, DirectFetchRPCs: 128,
 		MinRetryBudget: 100 * time.Millisecond, NoFailureIsolation: e.NoIsolation,
@@ -273,6 +315,7 @@ func run(e expCfg, p params, tr []arrival, sched []outage) (map[string]any, []ou
 		&a.HStats.SuppressedBreaker, &a.HStats.SuppressedLimiter, &a.HStats.ShedPrimaries,
 		&a.Fanouts, &a.FanoutsWithExtra,
 		&c.Stats.Requests, &c.Stats.Rejected, &c.Stats.Canceled, &c.Stats.BusyNanos, &c.Stats.WastedNanos,
+		&c.Stats.WorkerNanos, &c.Stats.WorkerWastedNanos, &c.Stats.QueueNanos, &c.Stats.ExpiredInQueue,
 	} {
 		v.Store(0)
 	}
@@ -306,6 +349,24 @@ func run(e expCfg, p params, tr []arrival, sched []outage) (map[string]any, []ou
 			case <-stopSampler:
 				return
 			}
+		}
+	}()
+
+	// Scheduling lag: how late a 5 ms sleep ends. Service times are sleeps, so
+	// a large lag means the machine, not the model, is setting the latency.
+	var lags []float64
+	lagDone := make(chan struct{})
+	go func() {
+		defer close(lagDone)
+		for {
+			select {
+			case <-stopSampler:
+				return
+			default:
+			}
+			s0 := time.Now()
+			time.Sleep(5 * time.Millisecond)
+			lags = append(lags, float64(time.Since(s0)-5*time.Millisecond)/1e6)
 		}
 	}()
 
@@ -361,6 +422,8 @@ func run(e expCfg, p params, tr []arrival, sched []outage) (map[string]any, []ou
 	cpu := (cpuSeconds() - cpu0) / (wall * float64(runtime.NumCPU()))
 	close(stopSampler)
 	<-samplerDone
+	<-lagDone
+	sort.Float64s(lags)
 	for i := range outs {
 		outs[i].Injured = injured(sched, outs[i].At, outs[i].At+outs[i].Latency)
 	}
@@ -412,7 +475,9 @@ func run(e expCfg, p params, tr []arrival, sched []outage) (map[string]any, []ou
 	}
 	var recallPartial, ndcgPartial, lossAnswered []float64
 	for _, o := range outs {
-		if o.Status == "error" {
+		// With distinct queries the reference top-10 is computed per request;
+		// complete answers equal it, so only partial ones are checked.
+		if o.Status == "error" || p.Uniform && o.Status != "partial" {
 			continue
 		}
 		in := ref(o.Query)
@@ -464,6 +529,7 @@ func run(e expCfg, p params, tr []arrival, sched []outage) (map[string]any, []ou
 		"experiment": e.Name, "tag": p.Tag, "seed": p.Seed, "queries": len(outs),
 		"outage_events":        len(sched),
 		"cpu":                  map[string]float64{"mean": cpu, "p95_1s": pct(sortedCPU, .95), "max_1s": pct(sortedCPU, 1)},
+		"sched_lag_ms":         map[string]float64{"p50": pct(lags, .5), "p99": pct(lags, .99), "max": pct(lags, 1)},
 		"latency_ms":           latencyStats(outs, func(outcome) bool { return true }),
 		"latency_ms_no_outage": latencyStats(outs, func(o outcome) bool { return o.Injured == 0 }),
 		"latency_ms_ok":        latencyStats(outs, func(o outcome) bool { return o.Status != "error" }),
@@ -495,14 +561,74 @@ func run(e expCfg, p params, tr []arrival, sched []outage) (map[string]any, []ou
 			"requests": float64(c.Stats.Requests.Load()), "rejected": float64(c.Stats.Rejected.Load()),
 			"cancelled": float64(c.Stats.Canceled.Load()),
 			"busy_s":    float64(c.Stats.BusyNanos.Load()) / 1e9, "wasted_s": float64(c.Stats.WastedNanos.Load()) / 1e9,
+			"worker_s": float64(c.Stats.WorkerNanos.Load()) / 1e9, "worker_wasted_s": float64(c.Stats.WorkerWastedNanos.Load()) / 1e9,
+			"queue_s": float64(c.Stats.QueueNanos.Load()) / 1e9, "expired_in_queue": float64(c.Stats.ExpiredInQueue.Load()),
 		},
 		"quality": map[string]float64{
 			"partial_n": float64(len(recallPartial)), "partial_recall10": mean(recallPartial), "partial_ndcg10": mean(ndcgPartial),
 			"answered_recall_loss": mean(lossAnswered),
 		},
+		"phases":     phaseStats(p.Phases, outs, series),
 		"per_second": series, // [t_s, cpu, rpc/s, hedges, hedge wins, breaker blocks]
 	}
 	return res, outs, nil
+}
+
+// phaseStats splits a run by the phase in which each request arrived. Goodput
+// counts every answer (complete, partial or stale) that arrived in time.
+func phaseStats(phases []phase, outs []outcome, series [][]float64) []map[string]float64 {
+	var res []map[string]float64
+	for i, ph := range phases {
+		n, good := 0, 0
+		m := map[string]float64{"from_s": ph.From.Seconds(), "to_s": ph.To.Seconds(), "target_qps": ph.QPS}
+		in := func(o outcome) bool { return o.At >= ph.From && o.At < ph.To }
+		answered := map[int]int{} // per second of arrival
+		total := map[int]int{}
+		for _, o := range outs {
+			if !in(o) {
+				continue
+			}
+			n++
+			m["n_"+o.Status]++
+			sec := int(o.At / time.Second)
+			total[sec]++
+			if o.Status != "error" {
+				good++
+				answered[sec]++
+			}
+		}
+		secs := (ph.To - ph.From).Seconds()
+		m["n"] = float64(n)
+		m["offered_qps"], m["goodput_qps"] = float64(n)/secs, float64(good)/secs
+		ok := latencyStats(outs, func(o outcome) bool { return in(o) && o.Status != "error" })
+		m["ok_p50"], m["ok_p95"], m["ok_p99"] = ok["p50"], ok["p95"], ok["p99"]
+		// Samples cover the second before their timestamp.
+		rpcs, hedges := 0.0, 0.0
+		for _, x := range series {
+			if mid := x[0] - 0.5; mid >= ph.From.Seconds() && mid < ph.To.Seconds() {
+				rpcs += x[2]
+				hedges += x[3]
+			}
+		}
+		m["rpc_per_s"], m["hedge_per_s"] = rpcs/secs, hedges/secs
+		if i > 0 {
+			// Seconds until 3 seconds in a row answer at least 99%; -1 = never.
+			m["settle_s"] = -1
+			run := 0
+			for s := int(ph.From / time.Second); s < int(ph.To/time.Second); s++ {
+				if float64(answered[s]) < 0.99*float64(total[s]) {
+					run = 0
+					continue
+				}
+				if run++; run == 3 {
+					m["settle_s"] = float64(s-2) - ph.From.Seconds()
+					break
+				}
+			}
+		}
+		res = append(res, m)
+	}
+	return res
 }
 
 func transitions(a, b []outcome) map[string]int {
@@ -544,17 +670,36 @@ func main() {
 	flag.DurationVar(&p.OutageDur, "outage-dur", 30*time.Millisecond, "outage event length")
 	flag.Float64Var(&p.Budget, "budget", 0.05, "instance hedge budget (extra/primary)")
 	flag.StringVar(&p.Tag, "tag", "nominal", "scenario label")
+	flag.IntVar(&p.Shards, "shards", 64, "index shards (3 replicas each, 1000 documents per shard)")
+	flag.DurationVar(&p.Median, "median", 12*time.Millisecond, "median simulated service time")
+	flag.IntVar(&p.MaxMissing, "max-missing", 3, "shards a partial answer may lack")
+	flag.IntVar(&p.Workers, "workers", 0, "requests a replica serves at once, the rest queue (0 = service time independent of load)")
+	flag.Int64Var(&p.MaxConcurrency, "max-concurrency", 64, "requests a replica admits at once, waiting ones included")
+	flag.BoolVar(&p.Uniform, "uniform", false, "distinct queries instead of a Zipf mix with a hot key")
+	phases := flag.String("phases", "", "arrival rates over time as length@qps,... (replaces -qps, -dur and the burst)")
 	only := flag.String("exp", "", "comma-separated experiment names (default all)")
 	outDir := flag.String("out", "results", "output directory")
 	flag.Parse()
 
+	if *phases != "" {
+		var err error
+		if p.Phases, err = parsePhases(*phases); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(2)
+		}
+		p.Dur, p.QPS, p.BurstQPS = p.Phases[len(p.Phases)-1].To, 0, 0
+	}
 	os.MkdirAll(*outDir, 0o755)
 	tr := trace(p)
 	sched := outages(p)
 	fmt.Printf("[%s] trace: %d requests, %d outage events, seed %d, %d CPUs\n", p.Tag, len(tr), len(sched), p.Seed, runtime.NumCPU())
+	env := map[string]any{"cpus": runtime.NumCPU(), "go": runtime.Version(), "platform": runtime.GOOS + "/" + runtime.GOARCH}
 	all := map[string][]outcome{}
 	var summaries []map[string]any
 	for _, e := range experiments {
+		if *only == "" && e.Extra {
+			continue
+		}
 		if *only != "" && !strings.Contains(","+*only+",", ","+e.Name+",") {
 			continue
 		}
@@ -571,9 +716,14 @@ func main() {
 		rate := res["rate"].(map[string]float64)
 		rp := res["rpc"].(map[string]float64)
 		cpu := res["cpu"].(map[string]float64)
-		fmt.Printf("%-18s p99 %5.0f (no-outage p95 %5.0f p99 %5.0f) | err %.2f%% part %.2f%% stale %.2f%% | rpc/q %.1f extra %.2f%% | cpu mean %.0f%% max %.0f%%\n",
+		fmt.Printf("%-18s p99 %5.0f (no-outage p95 %5.0f p99 %5.0f) | err %.2f%% part %.2f%% stale %.2f%% | rpc/q %.1f extra %.2f%% | cpu mean %.0f%% max %.0f%% lag p99 %.1fms\n",
 			e.Name, lat["p99"], no["p95"], no["p99"], 100*rate["error"], 100*rate["partial"], 100*rate["stale"],
-			rp["per_query"], 100*rp["extra_over_primary"], 100*cpu["mean"], 100*cpu["max_1s"])
+			rp["per_query"], 100*rp["extra_over_primary"], 100*cpu["mean"], 100*cpu["max_1s"], res["sched_lag_ms"].(map[string]float64)["p99"])
+		for _, m := range res["phases"].([]map[string]float64) {
+			fmt.Printf("    %3.0f-%3.0fs offered %4.0f goodput %4.0f/s (partial %4.0f) | ok p50 %4.0f p95 %4.0f p99 %4.0f | hedges %.1f%% | settle %.0fs\n",
+				m["from_s"], m["to_s"], m["offered_qps"], m["goodput_qps"], m["n_partial"]/(m["to_s"]-m["from_s"]),
+				m["ok_p50"], m["ok_p95"], m["ok_p99"], 100*m["hedge_per_s"]/math.Max(m["rpc_per_s"]-m["hedge_per_s"], 1), m["settle_s"])
+		}
 		runtime.GC()
 		time.Sleep(2 * time.Second)
 	}
@@ -592,7 +742,7 @@ func main() {
 	}
 	enc := json.NewEncoder(f)
 	enc.SetIndent("", " ")
-	if err := enc.Encode(map[string]any{"params": p, "outages": sched, "experiments": summaries, "transitions": pairs}); err != nil {
+	if err := enc.Encode(map[string]any{"env": env, "params": p, "outages": sched, "experiments": summaries, "transitions": pairs}); err != nil {
 		fmt.Fprintln(os.Stderr, "write summary:", err)
 		os.Exit(1)
 	}
