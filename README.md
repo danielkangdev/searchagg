@@ -1,5 +1,11 @@
 # SearchAgg: distributed search aggregation service
 
+[![CI](https://github.com/danielkangdev/searchagg/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/danielkangdev/searchagg/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![Go 1.24](https://img.shields.io/badge/Go-1.24-00ADD8?logo=go&logoColor=white)](go.mod)
+[![Standard library only](https://img.shields.io/badge/dependencies-none-brightgreen?logo=go&logoColor=white)](go.mod)
+![Prometheus format](https://img.shields.io/badge/metrics-Prometheus%20format-E6522C?logo=prometheus&logoColor=white)
+
 A Go query aggregation service in front of a 64-shard x 3-replica cluster of
 simulated index shards, with hedged requests, request coalescing, partial
 results, end-to-end deadlines, cancellation and Prometheus-format metrics.
@@ -42,3 +48,7 @@ Fault model: replica-level faults are keyed by (request id, shard, replica)
 and the primary replica is chosen by hashing the request id, so a request
 sees the same faults in every experiment. Multi-shard outages are time
 windows, so every request in a window sees the same outage.
+
+## License
+
+[MIT](LICENSE)
