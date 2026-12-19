@@ -218,11 +218,17 @@ func (p reporting) Call(ctx context.Context, req rpc.Request) (shard.Response, e
 	start := time.Now()
 	resp, meta, err := p.r.CallMeta(ctx, req)
 	switch {
+	case meta.HasQueueDelay && errors.Is(err, rpc.ErrOverloaded):
+		// Refused by a full queue: like an expiry, the request was not
+		// served, and its estimated wait must not be hidden by replies that
+		// found a free worker.
+		p.queued.Store(true)
+		p.adm.ObserveExpiry(p.idx, meta.QueueDelay, time.Now())
 	case meta.HasQueueDelay:
 		p.queued.Store(true)
 		p.adm.Observe(p.idx, meta.QueueDelay, time.Now())
 	case err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) && p.queued.Load():
-		p.adm.Observe(p.idx, time.Since(start), time.Now())
+		p.adm.ObserveExpiry(p.idx, time.Since(start), time.Now())
 	}
 	return resp, err
 }

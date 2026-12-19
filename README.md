@@ -86,8 +86,12 @@ reloads that shedding cannot fix (DAGOR; Breakwater, OSDI '20). Per 500 ms
 window: each replica's smallest delay (CoDel's window minimum), then the
 median over replicas. A request that expires in a queue gets no reply, so,
 once a replica has shown that it queues, an expiry counts as a wait of at
-least the time the request was out; otherwise a collapse would leave only
-the lucky requests to report. A 503 reports the full queue's estimated wait.
+least the time the request was out; a 503 reports the full queue's
+estimated wait and counts the same way. With the window minimum, expiries
+and refusals decide a replica's value only when they are the majority of
+its samples in the window (their smallest wait is then used); otherwise one
+reply that found a free worker would hide a collapse. With as many replies
+as expiries, the replies decide.
 The limit
 on fan-outs in flight grows by 2 per window below a 50 ms target (5% of the
 deadline), only while at least half of it is in use, and is multiplied by
@@ -116,8 +120,12 @@ published here:
   server-load cutoff for extra requests (75% of `-max-concurrency`) already
   blocked nearly all of those failovers.
 - A short queue (`-max-concurrency 4`) also collapses without protection,
-  through 503s alone; there admission control helped only partly, because
-  its delay signal sees rejections only through the last measured wait.
+  through 503s alone, and admission control barely helps: rechecked on the
+  current code, it raised overload goodput only slightly. That queue is too
+  short even at half load (many queries got no answer then), which admission
+  control cannot fix. Before refusals counted
+  like expiries, the minimum ignored them entirely and admission shed
+  nothing in this setup.
 
 A shed query is not counted as an error, but it gets no answer either, so
 the error rate alone flatters admission control: judge it by goodput and by

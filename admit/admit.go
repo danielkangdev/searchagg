@@ -61,7 +61,9 @@ type Controller struct {
 	start    time.Time       // of the current window; zero before the first call
 	mins     []time.Duration // per replica in this window; -1 = no report
 	sums     []time.Duration // per replica in this window
-	counts   []int
+	counts   []int           // replies and expiries
+	expMins  []time.Duration // per replica: smallest expiry; -1 = none
+	expN     []int           // per replica: expiries
 
 	Admitted, Shed atomic.Int64
 	signal         atomic.Int64 // last window's signal, ns; -1 = none yet
@@ -73,9 +75,10 @@ func New(cfg Config, replicas int) *Controller {
 		cfg.Min = 1
 	}
 	c := &Controller{cfg: cfg, limit: cfg.Initial, mins: make([]time.Duration, replicas),
-		sums: make([]time.Duration, replicas), counts: make([]int, replicas)}
+		sums: make([]time.Duration, replicas), counts: make([]int, replicas),
+		expMins: make([]time.Duration, replicas), expN: make([]int, replicas)}
 	for i := range c.mins {
-		c.mins[i] = -1
+		c.mins[i], c.expMins[i] = -1, -1
 	}
 	c.signal.Store(-1)
 	c.clamp()
@@ -107,10 +110,14 @@ func (c *Controller) roll(now time.Time) {
 		case c.counts[i] == 0:
 		case c.cfg.Mean:
 			got = append(got, c.sums[i]/time.Duration(c.counts[i]))
+		case c.expN[i] > c.counts[i]-c.expN[i]:
+			// Most requests to this replica expired: a reply that found a
+			// free worker must not hide them.
+			got = append(got, c.expMins[i])
 		default:
 			got = append(got, m)
 		}
-		c.mins[i], c.sums[i], c.counts[i] = -1, 0, 0
+		c.mins[i], c.sums[i], c.counts[i], c.expMins[i], c.expN[i] = -1, 0, 0, -1, 0
 	}
 	if len(got) > 0 {
 		sort.Slice(got, func(i, j int) bool { return got[i] < got[j] })
@@ -150,7 +157,7 @@ func (c *Controller) Reset() {
 	c.peak = c.inflight
 	c.start = time.Time{}
 	for i := range c.mins {
-		c.mins[i], c.sums[i], c.counts[i] = -1, 0, 0
+		c.mins[i], c.sums[i], c.counts[i], c.expMins[i], c.expN[i] = -1, 0, 0, -1, 0
 	}
 	c.signal.Store(-1)
 	c.Admitted.Store(0)
@@ -189,6 +196,24 @@ func (c *Controller) Observe(replica int, d time.Duration, now time.Time) {
 	if m := c.mins[replica]; m < 0 || d < m {
 		c.mins[replica] = d
 	}
+	c.sums[replica] += d
+	c.counts[replica]++
+}
+
+// ObserveExpiry records a request to replica that ran into its deadline
+// without a reply after d: it waited at least d. With the mean it is one
+// more sample. With the minimum it counts only if expiries are the majority
+// of the replica's samples in the window; then the replica's value is the
+// smallest expiry, so one reply that found a free worker cannot hide a
+// collapse. With as many replies as expiries, the replies decide.
+func (c *Controller) ObserveExpiry(replica int, d time.Duration, now time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.roll(now)
+	if m := c.expMins[replica]; m < 0 || d < m {
+		c.expMins[replica] = d
+	}
+	c.expN[replica]++
 	c.sums[replica] += d
 	c.counts[replica]++
 }

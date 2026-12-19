@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -481,44 +483,81 @@ func TestNoFailoverOnOverloadRejection(t *testing.T) {
 // In a collapse every admitted request expires in the shard queues, so no
 // reply carries a queueing delay. The limit must still fall: once a replica
 // has shown that it queues, an expiry without a reply counts as a wait of at
-// least the time the request was out.
+// least the time the request was out. Each replica first replies once with
+// a zero wait, then has three expiries: with the window minimum (the
+// default) the expiries must outvote that reply.
 func TestLimitFallsWhenEveryRequestExpires(t *testing.T) {
-	var hang atomic.Bool
+	for _, mean := range []bool{false, true} {
+		t.Run(fmt.Sprintf("mean=%v", mean), func(t *testing.T) {
+			var hang atomic.Bool
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if hang.Load() {
+					<-r.Context().Done() // never answers
+					return
+				}
+				w.Header().Set("X-Queue-Delay", "0")
+				w.Write([]byte(`{"hits":[]}`))
+			}))
+			defer srv.Close()
+			adm := admit.New(admit.Config{Target: 5 * time.Millisecond, Window: time.Hour, Initial: 32, Min: 1, Max: 64, Increase: 1, Beta: 0.5, Mean: mean}, 3)
+			reps := make([]reporting, 3)
+			for i := range reps {
+				reps[i] = newReporting(&rpc.Replica{Base: srv.URL, Client: srv.Client()}, i, adm)
+			}
+			call := func(i int) error {
+				ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+				defer cancel()
+				_, err := reps[i].Call(ctx, rpc.Request{})
+				return err
+			}
+			for i := range reps {
+				if err := call(i); err != nil {
+					t.Fatal(err)
+				}
+			}
+			hang.Store(true)
+			for i := range reps {
+				for j := 0; j < 3; j++ {
+					if call(i) == nil {
+						t.Fatal("hung replica answered")
+					}
+				}
+			}
+			adm.TryAcquire(time.Now().Add(2 * time.Hour)) // close the window
+			if d, ok := adm.Signal(); !ok || d < 10*time.Millisecond || adm.Limit() >= 32 {
+				t.Fatalf("signal %v (ok %v), limit %.1f: expiries did not count", d, ok, adm.Limit())
+			}
+		})
+	}
+}
+
+// A 503 from a full queue is not served either: with the window minimum,
+// refusals that are the majority of a replica's samples must not be hidden
+// by one reply that found a free worker.
+func TestRejectionsOutvoteOneFastReply(t *testing.T) {
+	var full atomic.Bool
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if hang.Load() {
-			<-r.Context().Done() // never answers
+		if full.Load() {
+			w.Header().Set("X-Queue-Delay", strconv.FormatInt(int64(100*time.Millisecond), 10))
+			http.Error(w, "overloaded", http.StatusServiceUnavailable)
 			return
 		}
 		w.Header().Set("X-Queue-Delay", "0")
 		w.Write([]byte(`{"hits":[]}`))
 	}))
 	defer srv.Close()
-	adm := admit.New(admit.Config{Target: 5 * time.Millisecond, Window: time.Hour, Initial: 32, Min: 1, Max: 64, Increase: 1, Beta: 0.5, Mean: true}, 3)
-	reps := make([]reporting, 3)
-	for i := range reps {
-		reps[i] = newReporting(&rpc.Replica{Base: srv.URL, Client: srv.Client()}, i, adm)
-	}
-	call := func(i int) error {
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
-		defer cancel()
-		_, err := reps[i].Call(ctx, rpc.Request{})
-		return err
-	}
-	for i := range reps {
-		if err := call(i); err != nil {
-			t.Fatal(err)
+	adm := admit.New(admit.Config{Target: 5 * time.Millisecond, Window: time.Hour, Initial: 32, Min: 1, Max: 64, Increase: 1, Beta: 0.5}, 1)
+	p := newReporting(&rpc.Replica{Base: srv.URL, Client: srv.Client()}, 0, adm)
+	p.Call(context.Background(), rpc.Request{})
+	full.Store(true)
+	for i := 0; i < 3; i++ {
+		if _, err := p.Call(context.Background(), rpc.Request{}); !errors.Is(err, rpc.ErrOverloaded) {
+			t.Fatalf("want ErrOverloaded, got %v", err)
 		}
 	}
-	hang.Store(true)
-	for i := range reps {
-		if call(i) == nil {
-			t.Fatal("hung replica answered")
-		}
-	}
-	// Close the window: each replica's mean wait is now about (0 + 20ms)/2.
 	adm.TryAcquire(time.Now().Add(2 * time.Hour))
-	if d, ok := adm.Signal(); !ok || d < 8*time.Millisecond || adm.Limit() >= 32 {
-		t.Fatalf("signal %v (ok %v), limit %.1f: expiries did not count", d, ok, adm.Limit())
+	if d, _ := adm.Signal(); d != 100*time.Millisecond || adm.Limit() >= 32 {
+		t.Fatalf("signal %v limit %.1f: refusals hidden", d, adm.Limit())
 	}
 }
 

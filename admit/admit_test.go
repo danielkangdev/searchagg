@@ -216,3 +216,52 @@ func TestReset(t *testing.T) {
 		t.Fatalf("old report used after reset: limit %.1f", c.Limit())
 	}
 }
+
+// With the window minimum, one reply that found a free worker would hide
+// every expiry of that replica in the window. When expiries are the
+// majority of a replica's samples, their minimum is its value.
+func TestExpiriesOutvoteOneFastReply(t *testing.T) {
+	c := New(cfg(), 2) // window minimum, the default
+	now := time.Unix(0, 0)
+	c.TryAcquire(now)
+	for r := 0; r < 2; r++ {
+		c.Observe(r, 0, now)
+		for i := 0; i < 5; i++ {
+			c.ObserveExpiry(r, time.Duration(100+i)*time.Millisecond, now)
+		}
+	}
+	c.TryAcquire(now.Add(time.Second))
+	if d, _ := c.Signal(); d != 100*time.Millisecond || c.Limit() != 5 {
+		t.Fatalf("signal %v limit %.1f, want 100ms and 5", d, c.Limit())
+	}
+}
+
+// Expiries in the minority do not decide the minimum: replies show that
+// most requests got a worker.
+func TestMinorityExpiriesKeepMinimum(t *testing.T) {
+	c := New(cfg(), 1)
+	now := time.Unix(0, 0)
+	c.TryAcquire(now)
+	c.Observe(0, 0, now)
+	c.Observe(0, time.Millisecond, now)
+	c.ObserveExpiry(0, time.Second, now)
+	c.TryAcquire(now.Add(time.Second))
+	if d, _ := c.Signal(); d != 0 {
+		t.Fatalf("signal %v, want 0", d)
+	}
+}
+
+// With the mean, an expiry is one more sample.
+func TestMeanIncludesExpiries(t *testing.T) {
+	cf := cfg()
+	cf.Mean = true
+	c := New(cf, 1)
+	now := time.Unix(0, 0)
+	c.TryAcquire(now)
+	c.Observe(0, 0, now)
+	c.ObserveExpiry(0, 100*time.Millisecond, now)
+	c.TryAcquire(now.Add(time.Second))
+	if d, _ := c.Signal(); d != 50*time.Millisecond {
+		t.Fatalf("signal %v, want 50ms", d)
+	}
+}
