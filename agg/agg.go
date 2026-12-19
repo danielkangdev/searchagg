@@ -35,6 +35,9 @@ type Config struct {
 	SatLimit                     int64 // client-side in-flight cap per replica for extras
 	QueueLimit                   int64 // server-reported in-flight above which no extras go there
 	Breaker                      bool
+	// CensoredTracker keeps primaries cancelled by a winning hedge as
+	// right-censored samples of the p95 hedge delay (hedge.LatencyTracker).
+	CensoredTracker bool
 
 	Partial    bool
 	MaxMissing int
@@ -154,6 +157,7 @@ func New(cfg Config) *Aggregator {
 			idx++
 		}
 		tr := hedge.NewLatencyTracker(256, 32, 40*time.Millisecond)
+		tr.Censored = cfg.CensoredTracker
 		floor := cfg.HedgeFloor
 		c := &hedge.ShardClient[rpc.Request, shard.Response]{
 			Replicas:    hr,

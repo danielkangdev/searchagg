@@ -52,6 +52,7 @@ type params struct {
 	Uniform                bool          // draw queries uniformly from a large set, so coalescing cannot absorb load
 	Phases                 []phase       // replaces QPS and Dur when set
 	Admit                  admit.Config  // for experiments with admission control
+	KM                     bool          // hedge delay from a Kaplan-Meier p95 (cancelled primaries censored)
 }
 
 // phase is a part of the trace with its own arrival rate.
@@ -320,7 +321,7 @@ func run(e expCfg, p params, tr []arrival, sched []outage) (map[string]any, []ou
 		DefaultDeadline: p.Deadline, MergeReserve: 10 * time.Millisecond,
 		Hedge: e.Hedge, HedgeFloor: 15 * time.Millisecond,
 		InstanceRatio: p.Budget, InstanceBurst: 64, ShardRatio: 0.2, ShardBurst: 4,
-		SatLimit: 16, QueueLimit: p.MaxConcurrency * 3 / 4, Breaker: true,
+		SatLimit: 16, QueueLimit: p.MaxConcurrency * 3 / 4, Breaker: true, CensoredTracker: p.KM,
 		Partial: e.Partial, MaxMissing: p.MaxMissing,
 		Coalesce: e.Coalesce, StallAfter: 150 * time.Millisecond, MaxFlightsPerKey: 2,
 		StaleTTL: 5 * time.Minute, StaleBytes: 32 << 20, DirectFetchRPCs: 128,
@@ -762,6 +763,7 @@ func main() {
 	flag.Float64Var(&p.Admit.Increase, "admit-increase", 2, "admission: limit added per window below target")
 	flag.Float64Var(&p.Admit.Beta, "admit-beta", 0.5, "admission: cut per unit of relative excess delay")
 	flag.BoolVar(&p.Admit.Mean, "admit-mean", true, "admission: per-replica window mean (false: minimum)")
+	flag.BoolVar(&p.KM, "km", false, "hedge delay: keep primaries cancelled by a hedge as censored samples (Kaplan-Meier p95)")
 	phases := flag.String("phases", "", "arrival rates over time as length@qps,... (replaces -qps, -dur and the burst)")
 	prof := flag.String("cpuprofile", "", "write a CPU profile of all runs to this file")
 	only := flag.String("exp", "", "comma-separated experiment names (default all but nohedge, admit, nofailover, protect)")

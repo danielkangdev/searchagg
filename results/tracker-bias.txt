@@ -1,0 +1,12 @@
+hedge demand, target 5%; 100000 requests per seed, seeds [1 2 3]
+tracker as used (drop cancelled primaries)     window  256 every 32: mean 6.27%, worst |d-5%| 1.32 pts
+counterfactual: record true latency            window  256 every 32: mean 5.06%, worst |d-5%| 0.09 pts
+fix: cancelled primaries right-censored (KM)   window  256 every 32: mean 5.07%, worst |d-5%| 0.09 pts
+staleness ruled out: recompute every sample    window  256 every  1: mean 5.07%, worst |d-5%| 0.09 pts
+sample size ruled out: window 4096             window 4096 every 32: mean 5.00%, worst |d-5%| 0.02 pts
+drop, recompute every sample                   window  256 every  1: mean 6.26%, worst |d-5%| 1.29 pts
+drop, window 4096                              window 4096 every 32: mean 6.18%, worst |d-5%| 1.19 pts
+
+--- PASS: TestTrackerBias (25.66s)
+PASS
+ok  	searchagg/hedge	25.668s
