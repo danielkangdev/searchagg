@@ -9,6 +9,8 @@ import (
 	"time"
 )
 
+var raceEnabled bool // set by race_test.go
+
 // Without censored samples the Kaplan-Meier p95 is the old order statistic.
 func TestQuantile95MatchesOrderStatistic(t *testing.T) {
 	rng := rand.New(rand.NewSource(1))
@@ -99,7 +101,10 @@ func hedgeLoop(seed int64, n, window, every int, mode string) float64 {
 // TestTrackerBias separates the candidate causes of a hedge demand above
 // the 5% target. Run with -v for the table (results/tracker-bias.txt).
 func TestTrackerBias(t *testing.T) {
-	const n = 100_000
+	n := 100_000
+	if raceEnabled {
+		n = 20_000 // the race detector slows the loop down about tenfold
+	}
 	type row struct {
 		name                string
 		window, every       int
