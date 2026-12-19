@@ -15,6 +15,18 @@ All measurements come from a local loopback cluster on one machine, with
 simulated service times and injected faults. They describe this model, not
 any production system.
 
+## Results at a glance
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/img/results-dark.svg">
+  <img alt="Failed requests fall from 6.61% (baseline) to 0.00% with all strategies combined; p95 latency falls from 350 ms to 66 ms" src="docs/img/results-light.svg">
+</picture>
+
+Median of three seeds (`results/nominal-seed*.json`), simulated cluster with
+injected faults. Per seed, the combined setup failed at most 0.02% of requests;
+its p95 was 63, 146 and 66 ms. The gain is smaller at p99 (391 to 308 ms), and
+1.5-3% of its answers were partial or stale instead of complete.
+
 ## Layout
 
 - hedge/     per-shard state machine: hedge + failover, instance and per-shard
