@@ -387,8 +387,7 @@ func run(e expCfg, p params, tr []arrival, sched []outage) (map[string]any, []ou
 		v.Store(0)
 	}
 	if a.Admit != nil {
-		a.Admit.Admitted.Store(0)
-		a.Admit.Shed.Store(0)
+		a.Admit.Reset() // the trace starts from the initial limit, not the warm-up's
 	}
 	coal0 := readCoal(a)
 

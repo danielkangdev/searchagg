@@ -139,6 +139,23 @@ func (c *Controller) roll(now time.Time) {
 	}
 }
 
+// Reset returns the controller to its initial state (limit, window, reports
+// and counters), e.g. after a warm-up. Fan-outs in flight stay counted.
+func (c *Controller) Reset() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.limit = c.cfg.Initial
+	c.clamp()
+	c.peak = c.inflight
+	c.start = time.Time{}
+	for i := range c.mins {
+		c.mins[i], c.sums[i], c.counts[i] = -1, 0, 0
+	}
+	c.signal.Store(-1)
+	c.Admitted.Store(0)
+	c.Shed.Store(0)
+}
+
 // TryAcquire admits one fan-out, or reports that it must be shed.
 func (c *Controller) TryAcquire(now time.Time) bool {
 	c.mu.Lock()

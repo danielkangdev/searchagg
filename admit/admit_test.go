@@ -189,3 +189,30 @@ func TestMeanSeesTypicalWait(t *testing.T) {
 		t.Fatalf("signal %v, want 100ms", d)
 	}
 }
+
+func TestReset(t *testing.T) {
+	cf := cfg()
+	cf.Mean = true
+	c := New(cf, 2)
+	now := time.Unix(0, 0)
+	c.TryAcquire(now)
+	c.Observe(0, time.Second, now)
+	c.TryAcquire(now.Add(time.Second)) // cut to 5
+	c.Release()
+	c.Release()
+	c.Observe(1, time.Second, now.Add(time.Second)) // open window with a report
+	c.Reset()
+	if c.Limit() != 10 || c.Admitted.Load() != 0 || c.Shed.Load() != 0 {
+		t.Fatalf("limit %.1f admitted %d shed %d after reset", c.Limit(), c.Admitted.Load(), c.Shed.Load())
+	}
+	if _, ok := c.Signal(); ok {
+		t.Fatal("signal kept across reset")
+	}
+	// The report from before the reset must not reach the next window.
+	later := now.Add(time.Hour)
+	c.TryAcquire(later)
+	c.TryAcquire(later.Add(time.Second))
+	if _, ok := c.Signal(); ok || c.Limit() != 10 {
+		t.Fatalf("old report used after reset: limit %.1f", c.Limit())
+	}
+}
