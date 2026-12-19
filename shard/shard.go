@@ -140,9 +140,10 @@ type Server struct {
 	Phase       time.Duration
 	Stats       *Stats
 
-	inflight atomic.Int64
-	slotOnce sync.Once
-	slots    chan struct{}
+	inflight  atomic.Int64
+	lastQueue atomic.Int64 // queueing delay of the last request that got a worker
+	slotOnce  sync.Once
+	slots     chan struct{}
 }
 
 // acquireWorker waits for a free worker. It returns false, without holding a
@@ -215,6 +216,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer s.inflight.Add(-1)
 	w.Header().Set("X-Inflight", strconv.FormatInt(n, 10))
 	if s.MaxConcurrency > 0 && n > s.MaxConcurrency {
+		if s.Workers > 0 {
+			// The queue is full; the last measured wait estimates its length.
+			w.Header().Set("X-Queue-Delay", strconv.FormatInt(s.lastQueue.Load(), 10))
+		}
 		s.Stats.Rejected.Add(1)
 		http.Error(w, "overloaded", http.StatusServiceUnavailable)
 		return
@@ -258,6 +263,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		held := time.Now()
+		qd := held.Sub(start)
+		s.lastQueue.Store(int64(qd))
+		w.Header().Set("X-Queue-Delay", strconv.FormatInt(int64(qd), 10))
 		defer func() {
 			<-s.slots
 			d := int64(time.Since(held))

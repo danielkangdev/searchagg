@@ -413,3 +413,28 @@ func TestPickPrimaryIsUsed(t *testing.T) {
 		t.Fatal("primary choice ignored")
 	}
 }
+
+func TestNoFailoverOnMatchingError(t *testing.T) {
+	overloaded := errors.New("overloaded")
+	a := &fake{delay: ms(1), err: overloaded, name: "a"}
+	b := &fake{delay: ms(2), name: "b"}
+	c := client(a, b)
+	c.NoFailover = func(err error) bool { return errors.Is(err, overloaded) }
+	start := time.Now()
+	_, err := c.Query(context.Background(), "q")
+	if !errors.Is(err, overloaded) || b.calls.Load() != 0 {
+		t.Fatalf("err=%v calls on b=%d", err, b.calls.Load())
+	}
+	if time.Since(start) >= ms(20) {
+		t.Fatal("waited for the hedge timer after a rejection")
+	}
+	if c.Stats.FailoversSkipped.Load() != 1 || c.Stats.Failovers.Load() != 0 || c.Budget.tokens != 10 {
+		t.Fatalf("skipped=%d failovers=%d tokens=%.1f", c.Stats.FailoversSkipped.Load(), c.Stats.Failovers.Load(), c.Budget.tokens)
+	}
+	// Other errors still fail over.
+	a.err = errors.New("conn reset")
+	r, err := c.Query(context.Background(), "q")
+	if err != nil || r.Value != "b" {
+		t.Fatalf("got %+v %v", r, err)
+	}
+}

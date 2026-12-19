@@ -9,7 +9,8 @@
 //   - Two budget layers: an instance-wide budget (total extra traffic) and a
 //     per-shard budget (protects the surviving replicas of one slow shard).
 //   - At most two requests per call; the loser is cancelled.
-//   - A primary that fails early triggers an immediate failover.
+//   - A primary that fails early triggers an immediate failover, unless
+//     NoFailover matches the error.
 //   - A breaker turns hedging off when hedges stop winning (all replicas slow).
 package hedge
 
@@ -232,6 +233,7 @@ type Stats struct {
 	SuppressedBreaker  atomic.Int64
 	SuppressedLimiter  atomic.Int64
 	ShedPrimaries      atomic.Int64
+	FailoversSkipped   atomic.Int64 // failovers not sent because NoFailover matched
 	ExtraWins          atomic.Int64
 	FailoverWins       atomic.Int64 // subset of ExtraWins sent as failovers
 }
@@ -249,7 +251,11 @@ type ShardClient[Req, Resp any] struct {
 	Breaker       *Breaker
 	Tracker       *LatencyTracker
 	DisableHedge  bool // failover on error still happens
-	Stats         *Stats
+	// NoFailover, if set, reports errors after which no failover is sent,
+	// such as an overload rejection: in a cluster-wide overload the other
+	// replicas are overloaded too, and a failover only adds load.
+	NoFailover func(error) bool
+	Stats      *Stats
 	// PickPrimary chooses the primary replica for a request; nil = round robin.
 	// A hash of the request id spreads load like round robin but sends the same
 	// request to the same replica in every run, which keeps experiments paired.
@@ -434,7 +440,11 @@ func (c *ShardClient[Req, Resp]) Query(parent context.Context, req Req) (Result[
 			}
 			errs = append(errs, r.err)
 			if !extraSent && ctx.Err() == nil {
-				tryExtra(true)
+				if c.NoFailover != nil && c.NoFailover(r.err) {
+					c.Stats.FailoversSkipped.Add(1)
+				} else {
+					tryExtra(true)
+				}
 			}
 			if outstanding == 0 {
 				return Result[Resp]{ExtraSent: extraSent}, errors.Join(errs...)

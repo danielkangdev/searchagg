@@ -27,6 +27,7 @@ import (
 	"syscall"
 	"time"
 
+	"searchagg/admit"
 	"searchagg/agg"
 	"searchagg/cluster"
 	"searchagg/shard"
@@ -50,6 +51,7 @@ type params struct {
 	MaxConcurrency         int64         // requests a replica admits at once, waiting ones included
 	Uniform                bool          // draw queries uniformly from a large set, so coalescing cannot absorb load
 	Phases                 []phase       // replaces QPS and Dur when set
+	Admit                  admit.Config  // for experiments with admission control
 }
 
 // phase is a part of the trace with its own arrival rate.
@@ -94,7 +96,7 @@ type outcome struct {
 	At      time.Duration
 	Burst   bool
 	Latency time.Duration
-	Status  string // complete | partial | stale | error
+	Status  string // complete | partial | stale | error | shed
 	Role    string
 	Covered int
 	Extras  int
@@ -178,6 +180,8 @@ type expCfg struct {
 	Name                               string
 	Hedge, Coalesce, Partial, NoCancel bool
 	NoIsolation                        bool
+	Admit                              bool // admission control before the fan-out
+	NoFailover                         bool // no failover after an overload rejection
 	Extra                              bool // runs only when named with -exp
 }
 
@@ -190,6 +194,10 @@ var experiments = []expCfg{
 	{Name: "combined", Hedge: true, Coalesce: true, Partial: true},
 	{Name: "combined-nocancel", Hedge: true, Coalesce: true, Partial: true, NoCancel: true},
 	{Name: "nohedge", Coalesce: true, Partial: true, Extra: true}, // combined without hedging
+	// Overload protection, each on top of combined.
+	{Name: "admit", Hedge: true, Coalesce: true, Partial: true, Admit: true, Extra: true},
+	{Name: "nofailover", Hedge: true, Coalesce: true, Partial: true, NoFailover: true, Extra: true},
+	{Name: "protect", Hedge: true, Coalesce: true, Partial: true, Admit: true, NoFailover: true, Extra: true},
 }
 
 func cpuSeconds() float64 {
@@ -302,6 +310,11 @@ func run(e expCfg, p params, tr []arrival, sched []outage) (map[string]any, []ou
 		return nil, nil, err
 	}
 	defer c.Close()
+	var adm *admit.Config
+	if e.Admit {
+		cfg := p.Admit
+		adm = &cfg
+	}
 	a := agg.New(agg.Config{
 		Replicas: c.Replicas, K: 10,
 		DefaultDeadline: p.Deadline, MergeReserve: 10 * time.Millisecond,
@@ -313,6 +326,7 @@ func run(e expCfg, p params, tr []arrival, sched []outage) (map[string]any, []ou
 		StaleTTL: 5 * time.Minute, StaleBytes: 32 << 20, DirectFetchRPCs: 128,
 		MinRetryBudget: 100 * time.Millisecond, NoFailureIsolation: e.NoIsolation,
 		RPCLimit: 8192, Tombstones: c.Tombstones,
+		Admission: adm, NoOverloadFailover: e.NoFailover,
 	})
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -336,12 +350,16 @@ func run(e expCfg, p params, tr []arrival, sched []outage) (map[string]any, []ou
 	for _, v := range []interface{ Store(int64) }{
 		&a.HStats.Primaries, &a.HStats.Extras, &a.HStats.Failovers, &a.HStats.ExtraWins, &a.HStats.FailoverWins,
 		&a.HStats.SuppressedBudget, &a.HStats.SuppressedSat, &a.HStats.SuppressedNoTarget,
-		&a.HStats.SuppressedBreaker, &a.HStats.SuppressedLimiter, &a.HStats.ShedPrimaries,
+		&a.HStats.SuppressedBreaker, &a.HStats.SuppressedLimiter, &a.HStats.ShedPrimaries, &a.HStats.FailoversSkipped,
 		&a.Fanouts, &a.FanoutsWithExtra,
 		&c.Stats.Requests, &c.Stats.Rejected, &c.Stats.Canceled, &c.Stats.BusyNanos, &c.Stats.WastedNanos,
 		&c.Stats.WorkerNanos, &c.Stats.WorkerWastedNanos, &c.Stats.QueueNanos, &c.Stats.ExpiredInQueue,
 	} {
 		v.Store(0)
+	}
+	if a.Admit != nil {
+		a.Admit.Admitted.Store(0)
+		a.Admit.Shed.Store(0)
 	}
 	coal0 := readCoal(a)
 
@@ -349,6 +367,7 @@ func run(e expCfg, p params, tr []arrival, sched []outage) (map[string]any, []ou
 		t                                    time.Duration
 		cpu, busy, total                     float64
 		rpc, hedges, hedgeWins, breakerBlock int64
+		limit                                float64 // admission limit; 0 without admission
 	}
 	var samples []sample
 	stopSampler := make(chan struct{})
@@ -359,8 +378,12 @@ func run(e expCfg, p params, tr []arrival, sched []outage) (map[string]any, []ou
 	take := func() sample {
 		st := a.HStats
 		busy, total := machineCPU()
+		lim := 0.0
+		if a.Admit != nil {
+			lim = a.Admit.Limit()
+		}
 		return sample{time.Since(t0), cpuSeconds(), busy, total, st.Primaries.Load() + st.Extras.Load(),
-			st.Extras.Load() - st.Failovers.Load(), st.ExtraWins.Load() - st.FailoverWins.Load(), st.SuppressedBreaker.Load()}
+			st.Extras.Load() - st.Failovers.Load(), st.ExtraWins.Load() - st.FailoverWins.Load(), st.SuppressedBreaker.Load(), lim}
 	}
 	samples = append(samples, take())
 	go func() {
@@ -426,12 +449,15 @@ func run(e expCfg, p params, tr []arrival, sched []outage) (map[string]any, []ou
 				Role     string    `json:"role"`
 				Extras   int       `json:"extras"`
 				AgeMs    float64   `json:"age_ms"`
+				Shed     bool      `json:"shed"`
 			}
 			json.NewDecoder(resp.Body).Decode(&body)
 			resp.Body.Close()
 			o.Latency = time.Since(st)
 			o.Covered, o.Hits, o.Role, o.Extras, o.AgeMs = body.Covered, body.Hits, body.Role, body.Extras, body.AgeMs
 			switch {
+			case resp.StatusCode != 200 && body.Shed:
+				o.Status = "shed"
 			case resp.StatusCode != 200:
 				o.Status = "error"
 			case body.Stale:
@@ -462,7 +488,7 @@ func run(e expCfg, p params, tr []arrival, sched []outage) (map[string]any, []ou
 		dt := (y.t - x.t).Seconds()
 		cu := (y.cpu - x.cpu) / (dt * float64(runtime.NumCPU()))
 		r := float64(y.rpc-x.rpc) / dt
-		series = append(series, []float64{y.t.Seconds(), cu, r, float64(y.hedges - x.hedges), float64(y.hedgeWins - x.hedgeWins), float64(y.breakerBlock - x.breakerBlock), (y.busy - x.busy) / math.Max(y.total-x.total, 1)})
+		series = append(series, []float64{y.t.Seconds(), cu, r, float64(y.hedges - x.hedges), float64(y.hedgeWins - x.hedgeWins), float64(y.breakerBlock - x.breakerBlock), (y.busy - x.busy) / math.Max(y.total-x.total, 1), y.limit})
 		cpuPerSec = append(cpuPerSec, cu)
 		machinePerSec = append(machinePerSec, series[len(series)-1][6])
 		mid := y.t - 500*time.Millisecond
@@ -523,7 +549,7 @@ func run(e expCfg, p params, tr []arrival, sched []outage) (map[string]any, []ou
 	for _, o := range outs {
 		// With distinct queries the reference top-10 is computed per request;
 		// complete answers equal it, so only partial ones are checked.
-		if o.Status == "error" || p.Uniform && o.Status != "partial" {
+		if o.Status == "error" || o.Status == "shed" || p.Uniform && o.Status != "partial" {
 			continue
 		}
 		in := ref(o.Query)
@@ -579,11 +605,12 @@ func run(e expCfg, p params, tr []arrival, sched []outage) (map[string]any, []ou
 		"sched_lag_ms":         map[string]float64{"p50": pct(lags, .5), "p99": pct(lags, .99), "max": pct(lags, 1)},
 		"latency_ms":           latencyStats(outs, func(outcome) bool { return true }),
 		"latency_ms_no_outage": latencyStats(outs, func(o outcome) bool { return o.Injured == 0 }),
-		"latency_ms_ok":        latencyStats(outs, func(o outcome) bool { return o.Status != "error" }),
+		"latency_ms_ok":        latencyStats(outs, func(o outcome) bool { return o.Status != "error" && o.Status != "shed" }),
 		"latency_ms_burst":     latencyStats(outs, func(o outcome) bool { return o.Burst }),
 		"rate": map[string]float64{
 			"complete": float64(counts["complete"]) / n, "partial": float64(counts["partial"]) / n,
 			"stale": float64(counts["stale"]) / n, "error": float64(counts["error"]) / n,
+			"shed": float64(counts["shed"]) / n,
 		},
 		"rpc": map[string]float64{
 			"primary": prim, "extra": extra,
@@ -598,6 +625,7 @@ func run(e expCfg, p params, tr []arrival, sched []outage) (map[string]any, []ou
 			"suppressed_breaker": float64(st.SuppressedBreaker.Load()),
 			"suppressed_limiter": float64(st.SuppressedLimiter.Load()),
 			"shed_primaries":     float64(st.ShedPrimaries.Load()),
+			"failovers_skipped":  float64(st.FailoversSkipped.Load()),
 			"rate_burst_mean":    mean(burstRates),
 			"rate_other_mean":    mean(otherRates),
 		},
@@ -616,7 +644,10 @@ func run(e expCfg, p params, tr []arrival, sched []outage) (map[string]any, []ou
 			"answered_recall_loss": mean(lossAnswered),
 		},
 		"phases":     phases,
-		"per_second": series, // [t_s, cpu, rpc/s, hedges, hedge wins, breaker blocks, machine cpu]
+		"per_second": series, // [t_s, cpu, rpc/s, hedges, hedge wins, breaker blocks, machine cpu, admission limit]
+	}
+	if a.Admit != nil {
+		res["admission"] = map[string]float64{"admitted": float64(a.Admit.Admitted.Load()), "shed": float64(a.Admit.Shed.Load()), "final_limit": a.Admit.Limit()}
 	}
 	return res, outs, nil
 }
@@ -639,7 +670,7 @@ func phaseStats(phases []phase, outs []outcome, series [][]float64) []map[string
 			m["n_"+o.Status]++
 			sec := int(o.At / time.Second)
 			total[sec]++
-			if o.Status != "error" {
+			if o.Status != "error" && o.Status != "shed" {
 				good++
 				answered[sec]++
 			}
@@ -647,7 +678,7 @@ func phaseStats(phases []phase, outs []outcome, series [][]float64) []map[string
 		secs := (ph.To - ph.From).Seconds()
 		m["n"] = float64(n)
 		m["offered_qps"], m["goodput_qps"] = float64(n)/secs, float64(good)/secs
-		ok := latencyStats(outs, func(o outcome) bool { return in(o) && o.Status != "error" })
+		ok := latencyStats(outs, func(o outcome) bool { return in(o) && o.Status != "error" && o.Status != "shed" })
 		m["ok_p50"], m["ok_p95"], m["ok_p99"] = ok["p50"], ok["p95"], ok["p99"]
 		// Samples cover the second before their timestamp.
 		rpcs, hedges := 0.0, 0.0
@@ -724,9 +755,16 @@ func main() {
 	flag.IntVar(&p.Workers, "workers", 0, "requests a replica serves at once, the rest queue (0 = service time independent of load)")
 	flag.Int64Var(&p.MaxConcurrency, "max-concurrency", 64, "requests a replica admits at once, waiting ones included")
 	flag.BoolVar(&p.Uniform, "uniform", false, "distinct queries instead of a Zipf mix with a hot key")
+	flag.DurationVar(&p.Admit.Target, "admit-target", 50*time.Millisecond, "admission: queueing delay target")
+	flag.DurationVar(&p.Admit.Window, "admit-window", 500*time.Millisecond, "admission: update window")
+	flag.Float64Var(&p.Admit.Initial, "admit-initial", 64, "admission: initial limit on fan-outs in flight")
+	flag.Float64Var(&p.Admit.Max, "admit-max", 1024, "admission: largest limit")
+	flag.Float64Var(&p.Admit.Increase, "admit-increase", 2, "admission: limit added per window below target")
+	flag.Float64Var(&p.Admit.Beta, "admit-beta", 0.5, "admission: cut per unit of relative excess delay")
+	flag.BoolVar(&p.Admit.Mean, "admit-mean", true, "admission: per-replica window mean (false: minimum)")
 	phases := flag.String("phases", "", "arrival rates over time as length@qps,... (replaces -qps, -dur and the burst)")
 	prof := flag.String("cpuprofile", "", "write a CPU profile of all runs to this file")
-	only := flag.String("exp", "", "comma-separated experiment names (default all)")
+	only := flag.String("exp", "", "comma-separated experiment names (default all but nohedge, admit, nofailover, protect)")
 	outDir := flag.String("out", "results", "output directory")
 	flag.Parse()
 
@@ -774,12 +812,12 @@ func main() {
 		rate := res["rate"].(map[string]float64)
 		rp := res["rpc"].(map[string]float64)
 		cpu := res["cpu"].(map[string]float64)
-		fmt.Printf("%-18s p99 %5.0f (no-outage p95 %5.0f p99 %5.0f) | err %.2f%% part %.2f%% stale %.2f%% | rpc/q %.1f extra %.2f%% | cpu mean %.0f%% max %.0f%% (machine max %.0f%%) lag p99 %.1fms\n",
-			e.Name, lat["p99"], no["p95"], no["p99"], 100*rate["error"], 100*rate["partial"], 100*rate["stale"],
+		fmt.Printf("%-18s p99 %5.0f (no-outage p95 %5.0f p99 %5.0f) | err %.2f%% shed %.2f%% part %.2f%% stale %.2f%% | rpc/q %.1f extra %.2f%% | cpu mean %.0f%% max %.0f%% (machine max %.0f%%) lag p99 %.1fms\n",
+			e.Name, lat["p99"], no["p95"], no["p99"], 100*rate["error"], 100*rate["shed"], 100*rate["partial"], 100*rate["stale"],
 			rp["per_query"], 100*rp["extra_over_primary"], 100*cpu["mean"], 100*cpu["max_1s"], 100*res["machine_cpu"].(map[string]float64)["max_1s"], res["sched_lag_ms"].(map[string]float64)["p99"])
 		for _, m := range res["phases"].([]map[string]float64) {
-			fmt.Printf("    %3.0f-%3.0fs offered %4.0f goodput %4.0f/s (partial %4.0f) | ok p50 %4.0f p95 %4.0f p99 %4.0f | hedges %.1f%% | settle %.0fs | cpu max %.0f%% lag p99 %.1fms\n",
-				m["from_s"], m["to_s"], m["offered_qps"], m["goodput_qps"], m["n_partial"]/(m["to_s"]-m["from_s"]),
+			fmt.Printf("    %3.0f-%3.0fs offered %4.0f goodput %4.0f/s (partial %4.0f, shed %4.0f) | ok p50 %4.0f p95 %4.0f p99 %4.0f | hedges %.1f%% | settle %.0fs | cpu max %.0f%% lag p99 %.1fms\n",
+				m["from_s"], m["to_s"], m["offered_qps"], m["goodput_qps"], m["n_partial"]/(m["to_s"]-m["from_s"]), m["n_shed"]/(m["to_s"]-m["from_s"]),
 				m["ok_p50"], m["ok_p95"], m["ok_p99"], 100*m["hedge_per_s"]/math.Max(m["rpc_per_s"]-m["hedge_per_s"], 1), m["settle_s"], 100*m["machine_cpu_max"], m["lag_p99"])
 		}
 		runtime.GC()

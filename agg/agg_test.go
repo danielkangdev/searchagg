@@ -2,6 +2,7 @@ package agg
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http/httptest"
 	"strings"
@@ -9,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"searchagg/admit"
 	"searchagg/cluster"
 	"searchagg/shard"
 )
@@ -325,5 +327,141 @@ func TestNoRetryWithoutDeadlineBudget(t *testing.T) {
 	}
 	if f := a.Fanouts.Load(); f != 1 {
 		t.Fatalf("want 1 fan-out, got %d", f)
+	}
+}
+
+// holdSlot starts a slow query that holds the only admission slot, and
+// waits until its RPCs reach the shards.
+func holdSlot(t *testing.T, a *Aggregator, c *cluster.Cluster) chan struct{} {
+	t.Helper()
+	done := make(chan struct{})
+	n0 := c.Stats.Requests.Load()
+	go func() { a.Search(context.Background(), "holder", 999, true); close(done) }()
+	for c.Stats.Requests.Load() == n0 {
+		time.Sleep(time.Millisecond)
+	}
+	return done
+}
+
+func admission1() *admit.Config {
+	return &admit.Config{Target: 50 * time.Millisecond, Window: time.Hour, Initial: 1, Min: 1, Max: 1, Increase: 1, Beta: 0.5}
+}
+
+func TestShedQuerySendsNoRPC(t *testing.T) {
+	c := start(t, cluster.Options{Median: 60 * time.Millisecond, Sigma: 0.1})
+	cfg := baseCfg(c)
+	cfg.Admission = admission1()
+	a := New(cfg)
+	done := holdSlot(t, a, c)
+	_, err := a.Search(context.Background(), "q", 1, false)
+	if !errors.Is(err, ErrShed) {
+		t.Fatalf("want ErrShed, got %v", err)
+	}
+	<-done
+	if got := c.Stats.Requests.Load(); got != 8 {
+		t.Fatalf("%d shard requests, want 8 (the holder's only)", got)
+	}
+	if a.Admit.Shed.Load() != 1 || a.Fanouts.Load() != 1 {
+		t.Fatalf("shed %d fan-outs %d", a.Admit.Shed.Load(), a.Fanouts.Load())
+	}
+}
+
+func TestShedServesStaleUnlessFresh(t *testing.T) {
+	c := start(t, cluster.Options{Median: 60 * time.Millisecond, Sigma: 0.1})
+	cfg := baseCfg(c)
+	cfg.Coalesce, cfg.Admission = true, admission1()
+	a := New(cfg)
+	if _, err := a.Search(context.Background(), "q", 1, false); err != nil {
+		t.Fatal(err)
+	}
+	done := holdSlot(t, a, c)
+	r, err := a.Search(context.Background(), "q", 2, false)
+	if err != nil || !r.Stale {
+		t.Fatalf("want a stale answer, got %+v %v", r, err)
+	}
+	if _, err := a.Search(context.Background(), "q", 3, true); !errors.Is(err, ErrShed) {
+		t.Fatalf("fresh query: want ErrShed, got %v", err)
+	}
+	<-done
+}
+
+func TestShedQueryIsNotRetried(t *testing.T) {
+	c := start(t, cluster.Options{})
+	cfg := baseCfg(c)
+	cfg.Coalesce, cfg.Admission = true, admission1()
+	a := New(cfg)
+	_, err := a.isolate(context.Background(), a.key("q"), "q", 1, false, true, ErrShed)
+	if !errors.Is(err, ErrShed) || a.Fanouts.Load() != 0 || c.Stats.Requests.Load() != 0 {
+		t.Fatalf("err %v, fan-outs %d, shard requests %d", err, a.Fanouts.Load(), c.Stats.Requests.Load())
+	}
+}
+
+func TestShedIsA503CountedApart(t *testing.T) {
+	c := start(t, cluster.Options{Median: 60 * time.Millisecond, Sigma: 0.1})
+	cfg := baseCfg(c)
+	cfg.Admission = admission1()
+	a := New(cfg)
+	done := holdSlot(t, a, c)
+	rec := httptest.NewRecorder()
+	a.ServeHTTP(rec, httptest.NewRequest("GET", "/search?q=x&rid=5", nil))
+	<-done
+	var body map[string]any
+	json.NewDecoder(rec.Body).Decode(&body)
+	if rec.Code != 503 || body["shed"] != true {
+		t.Fatalf("status %d body %v", rec.Code, body)
+	}
+	rec = httptest.NewRecorder()
+	a.ServeHTTP(rec, httptest.NewRequest("GET", "/metrics", nil))
+	m := rec.Body.String()
+	for _, want := range []string{`agg_requests_total{outcome="shed"} 1`, `agg_requests_total{outcome="error"} 0`, `agg_admission_total{decision="shed"} 1`} {
+		if !strings.Contains(m, want) {
+			t.Fatalf("metrics missing %q", want)
+		}
+	}
+}
+
+// End to end: shards with one worker and a long queue report their queueing
+// delay, and the limit falls.
+func TestQueueingDelayCutsLimit(t *testing.T) {
+	c := start(t, cluster.Options{Shards: 4, Replicas: 1, Docs: 400, Median: 10 * time.Millisecond, Sigma: 0.1, Workers: 1, CheckCancel: true})
+	cfg := baseCfg(c)
+	cfg.DefaultDeadline = 2 * time.Second
+	cfg.Admission = &admit.Config{Target: 5 * time.Millisecond, Window: 50 * time.Millisecond, Initial: 32, Min: 1, Max: 64, Increase: 1, Beta: 0.5}
+	a := New(cfg)
+	var wg sync.WaitGroup
+	for i := 0; i < 64; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			for j := 0; j < 4; j++ {
+				a.Search(context.Background(), "q", uint64(i*10+j), false)
+			}
+		}(i)
+	}
+	wg.Wait()
+	if _, ok := a.Admit.Signal(); !ok {
+		t.Fatal("no queueing delay reached the controller")
+	}
+	if a.Admit.Limit() >= 32 || a.Admit.Shed.Load() == 0 {
+		t.Fatalf("limit %.1f, shed %d: no reaction to a standing queue", a.Admit.Limit(), a.Admit.Shed.Load())
+	}
+}
+
+func TestNoFailoverOnOverloadRejection(t *testing.T) {
+	c := start(t, cluster.Options{MaxConcurrency: 1, Median: 40 * time.Millisecond, Sigma: 0.1})
+	cfg := baseCfg(c)
+	cfg.NoOverloadFailover, cfg.Partial, cfg.MaxMissing = true, true, 8
+	a := New(cfg)
+	var wg sync.WaitGroup
+	for i := 0; i < 12; i++ {
+		wg.Add(1)
+		go func(i int) { defer wg.Done(); a.Search(context.Background(), "q", uint64(i), false) }(i)
+	}
+	wg.Wait()
+	if c.Stats.Rejected.Load() == 0 {
+		t.Fatal("no rejections; the test did not overload the replicas")
+	}
+	if a.HStats.Failovers.Load() != 0 || a.HStats.FailoversSkipped.Load() == 0 {
+		t.Fatalf("failovers %d skipped %d", a.HStats.Failovers.Load(), a.HStats.FailoversSkipped.Load())
 	}
 }
