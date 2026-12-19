@@ -109,6 +109,11 @@ published here:
   through 503s alone; there admission control helped only partly, because
   its delay signal sees rejections only through the last measured wait.
 
+A shed query is not counted as an error, but it gets no answer either, so
+the error rate alone flatters admission control: judge it by goodput and by
+the share of queries with no answer (errors plus shed), which
+`sim/overload_table.py` prints per run and per phase.
+
 Results for seeds 1-3 come from `results/overload.sh` on the 12-CPU laptop
 and will be added under `results/laptop/` with their table
 (`python3 sim/overload_table.py results/laptop overload`).

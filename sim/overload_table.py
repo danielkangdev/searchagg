@@ -1,5 +1,8 @@
 """Per-phase table of overload runs: median and range across seeds.
 
+Besides the error rate it prints the share of queries that got no answer
+(errors plus shed queries), per run and per phase.
+
 Usage: python3 sim/overload_table.py DIR TAG
 A run is marked INVALID if any phase breaks the host-health limit fixed
 before measuring: machine CPU max over 70% or scheduling lag p99 over 10 ms.
@@ -31,6 +34,13 @@ def main(d, tag):
             print(f"  {ph['from_s']:.0f}-{ph['to_s']:.0f}s @{ph['target_qps']:.0f}: " + " | ".join(parts))
         err = [100 * e['rate']['error'] for _, e in es]
         print(f"  error% {statistics.median(err):.2f} [{min(err):.2f}..{max(err):.2f}]")
+        # Shed queries are not errors, but they got no answer either: judge
+        # admission control by this share, not by the error rate alone.
+        lost = [100 * (e['rate']['error'] + e['rate'].get('shed', 0)) for _, e in es]
+        print(f"  no answer% (error + shed) {statistics.median(lost):.2f} [{min(lost):.2f}..{max(lost):.2f}]")
+        for i, ph in enumerate(es[0][1]['phases']):
+            v = [100 * (e['phases'][i].get('n_error', 0) + e['phases'][i].get('n_shed', 0)) / max(e['phases'][i]['n'], 1) for _, e in es]
+            print(f"    {ph['from_s']:.0f}-{ph['to_s']:.0f}s no answer% {statistics.median(v):.1f} [{min(v):.1f}..{max(v):.1f}]")
 
 if __name__ == '__main__':
     main(sys.argv[1], sys.argv[2])
