@@ -276,7 +276,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}()
 	}
 
-	began := time.Now() // service starts here; equal to start without a queue
+	began := time.Now()                        // service starts here; equal to start without a queue
 	d, hang, fail := s.serviceTime(rid, began) // faults as of service start, after any queueing
 	if fail {
 		http.Error(w, "replica error", http.StatusInternalServerError)
