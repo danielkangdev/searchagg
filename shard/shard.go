@@ -142,8 +142,47 @@ type Server struct {
 
 	inflight  atomic.Int64
 	lastQueue atomic.Int64 // queueing delay of the last request that got a worker
+	holdEWMA  atomic.Int64 // moving average of the time a request holds a worker; 0 = none yet
 	slotOnce  sync.Once
 	slots     chan struct{}
+}
+
+// observeHold updates the moving average of worker hold time (weight 0.2).
+func (s *Server) observeHold(d int64) {
+	for {
+		old := s.holdEWMA.Load()
+		nv := d
+		if old != 0 {
+			nv = old + (d-old)/5
+		}
+		if nv == 0 {
+			nv = 1 // keep 0 for "no estimate"
+		}
+		if s.holdEWMA.CompareAndSwap(old, nv) {
+			return
+		}
+	}
+}
+
+// fullQueueWait estimates the wait of a request refused with n in flight
+// (itself included): the requests ahead of it and one more must leave the
+// workers first. The last measured wait would understate it (it may come
+// from a request that found a free worker), and before any request has
+// been served there is no estimate.
+func (s *Server) fullQueueWait(n int64) (time.Duration, bool) {
+	hold := s.holdEWMA.Load()
+	if s.Workers <= 0 || hold == 0 {
+		return 0, false
+	}
+	ahead := n - 1 - int64(s.Workers)
+	if ahead < 0 {
+		ahead = 0
+	}
+	est := time.Duration((ahead + 1) * hold / int64(s.Workers))
+	if last := time.Duration(s.lastQueue.Load()); last > est {
+		est = last
+	}
+	return est, true
 }
 
 // acquireWorker waits for a free worker. It returns false, without holding a
@@ -216,9 +255,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer s.inflight.Add(-1)
 	w.Header().Set("X-Inflight", strconv.FormatInt(n, 10))
 	if s.MaxConcurrency > 0 && n > s.MaxConcurrency {
-		if s.Workers > 0 {
-			// The queue is full; the last measured wait estimates its length.
-			w.Header().Set("X-Queue-Delay", strconv.FormatInt(s.lastQueue.Load(), 10))
+		if est, ok := s.fullQueueWait(n); ok {
+			w.Header().Set("X-Queue-Delay", strconv.FormatInt(int64(est), 10))
 		}
 		s.Stats.Rejected.Add(1)
 		http.Error(w, "overloaded", http.StatusServiceUnavailable)
@@ -269,6 +307,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		defer func() {
 			<-s.slots
 			d := int64(time.Since(held))
+			s.observeHold(d)
 			s.Stats.WorkerNanos.Add(d)
 			if ctx.Err() != nil {
 				s.Stats.WorkerWastedNanos.Add(d)

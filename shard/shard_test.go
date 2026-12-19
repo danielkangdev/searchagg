@@ -87,24 +87,67 @@ func queueServer(workers int) *Server {
 }
 
 func TestQueueMakesLatencyDependOnLoad(t *testing.T) {
-	// 8 requests of 20 ms: in parallel without a queue, 4 rounds of 2 with one.
-	if codes, took := serve(queueServer(0), 8, time.Second); count(codes, 200) != 8 || took > 70*time.Millisecond {
+	// 40 requests of 20 ms: in parallel (about 20 ms) without a queue, 20
+	// rounds of 2 (at least 400 ms) with one. The bounds leave a factor of
+	// ten for a slow or loaded test machine.
+	if codes, took := serve(queueServer(0), 40, 5*time.Second); count(codes, 200) != 40 || took > 200*time.Millisecond {
 		t.Fatalf("original model: %v in %v", codes, took)
 	}
 	s := queueServer(2)
-	if codes, took := serve(s, 8, time.Second); count(codes, 200) != 8 || took < 80*time.Millisecond {
-		t.Fatalf("queueing model: %v in %v, want at least 80ms", codes, took)
+	if codes, took := serve(s, 40, 5*time.Second); count(codes, 200) != 40 || took < 400*time.Millisecond {
+		t.Fatalf("queueing model: %v in %v, want at least 400ms", codes, took)
 	}
-	if held := time.Duration(s.Stats.WorkerNanos.Load()); held < 160*time.Millisecond {
-		t.Fatalf("workers held for %v, want at least 8 x 20ms", held)
+	if held := time.Duration(s.Stats.WorkerNanos.Load()); held < 800*time.Millisecond {
+		t.Fatalf("workers held for %v, want at least 40 x 20ms", held)
 	}
 }
 
 func TestQueueIsBounded(t *testing.T) {
 	s := queueServer(1)
-	s.MaxConcurrency = 3 // one served, two waiting
-	if codes, _ := serve(s, 10, time.Second); count(codes, 200) != 3 || count(codes, 503) != 7 {
+	s.Median = 300 * time.Millisecond // all ten arrive long before the first leaves
+	s.MaxConcurrency = 3              // one served, two waiting
+	if codes, _ := serve(s, 10, 5*time.Second); count(codes, 200) != 3 || count(codes, 503) != 7 {
 		t.Fatalf("got %v, want 3 x 200 and 7 x 503", codes)
+	}
+}
+
+// A 503 reports the wait of the full queue it refused, estimated from the
+// requests ahead and the measured time a request holds a worker; before any
+// request has been served there is no estimate and no header.
+func TestRejectionReportsFullQueueWait(t *testing.T) {
+	s := queueServer(1)
+	s.Median = 50 * time.Millisecond
+	s.MaxConcurrency = 1
+	busy := func() {
+		if !s.acquireWorker(context.Background()) {
+			t.Fatal("no worker")
+		}
+		s.inflight.Add(1)
+	}
+	free := func() { s.inflight.Add(-1); <-s.slots }
+	reject := func() string {
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, httptest.NewRequest("GET", "/s?qh=1&k=1&rid=9", nil))
+		if w.Code != 503 {
+			t.Fatalf("status %d, want 503", w.Code)
+		}
+		return w.Header().Get("X-Queue-Delay")
+	}
+	busy()
+	if h := reject(); h != "" {
+		t.Fatalf("X-Queue-Delay %q before any request was served", h)
+	}
+	free()
+	if codes, _ := serve(s, 1, time.Second); codes[0] != 200 { // one served: about 50 ms held
+		t.Fatal(codes)
+	}
+	busy()
+	defer free()
+	s.MaxConcurrency = 1
+	h := reject()
+	ns, err := strconv.ParseInt(h, 10, 64)
+	if err != nil || time.Duration(ns) < 40*time.Millisecond {
+		t.Fatalf("X-Queue-Delay %q, want about one service time", h)
 	}
 }
 

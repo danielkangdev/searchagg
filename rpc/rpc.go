@@ -7,7 +7,7 @@
 // HTTP/1.1 connection, which cancels the server's request context.
 // The server reports its in-flight count in X-Inflight (load signal) and, in
 // the queueing model, how long the request waited for a worker in
-// X-Queue-Delay (nanoseconds; on a 503, the last wait it measured).
+// X-Queue-Delay (nanoseconds; on a 503, its estimate of a full queue's wait).
 package rpc
 
 import (
@@ -15,6 +15,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strconv"
 	"sync/atomic"
@@ -85,6 +86,10 @@ func (r *Replica) CallMeta(ctx context.Context, req Request) (shard.Response, Me
 	}
 	if v, err := strconv.ParseInt(resp.Header.Get("X-Queue-Delay"), 10, 64); err == nil {
 		meta.QueueDelay, meta.HasQueueDelay = time.Duration(v), true
+	}
+	if resp.StatusCode != http.StatusOK {
+		// Drain the short error body so the connection can be reused.
+		io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 	}
 	switch resp.StatusCode {
 	case http.StatusOK:
