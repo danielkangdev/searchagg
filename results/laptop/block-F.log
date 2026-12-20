@@ -1,0 +1,25 @@
+== -seed 1 -uniform -shards 16 -workers 2 -max-missing 1 -outage-rate 0 -median 120ms -deadline 1s -phases 26s@22 -hang 0 -err 0 -slow 0 -max-concurrency 18 -exp baseline,combined,protect -tag nofault
+[nofault] trace: 617 requests, 0 outage events, seed 1, 12 CPUs
+baseline           p99   755 (no-outage p95   618 p99   755) | err 0.00% shed 0.00% part 0.00% stale 0.00% | rpc/q 16.0 extra 0.00% | cpu mean 1% max 2% (machine max 3%) lag p99 1.4ms
+      0- 26s offered   24 goodput   24/s (partial    0, shed    0) | ok p50  383 p95  618 p99  755 | hedges 0.0% | settle 0s | cpu max 3% lag p99 1.4ms send lag p99 1.4ms
+combined           p99   646 (no-outage p95   554 p99   646) | err 0.00% shed 0.00% part 0.00% stale 0.00% | rpc/q 16.8 extra 4.80% | cpu mean 1% max 2% (machine max 3%) lag p99 1.4ms
+      0- 26s offered   24 goodput   24/s (partial    0, shed    0) | ok p50  371 p95  554 p99  646 | hedges 4.8% | settle 0s | cpu max 3% lag p99 1.4ms send lag p99 1.4ms
+protect            p99   665 (no-outage p95   561 p99   665) | err 0.00% shed 0.00% part 0.00% stale 0.00% | rpc/q 16.8 extra 4.80% | cpu mean 2% max 3% (machine max 3%) lag p99 1.3ms
+      0- 26s offered   24 goodput   24/s (partial    0, shed    0) | ok p50  371 p95  561 p99  665 | hedges 4.8% | settle 0s | cpu max 3% lag p99 1.3ms send lag p99 1.4ms
+== -seed 2 -uniform -shards 16 -workers 2 -max-missing 1 -outage-rate 0 -median 120ms -deadline 1s -phases 26s@22 -hang 0 -err 0 -slow 0 -max-concurrency 18 -exp baseline,combined,protect -tag nofault
+[nofault] trace: 587 requests, 0 outage events, seed 2, 12 CPUs
+baseline           p99   703 (no-outage p95   579 p99   703) | err 0.00% shed 0.00% part 0.00% stale 0.00% | rpc/q 16.0 extra 0.00% | cpu mean 2% max 3% (machine max 4%) lag p99 1.2ms
+      0- 26s offered   23 goodput   23/s (partial    0, shed    0) | ok p50  357 p95  579 p99  703 | hedges 0.0% | settle 0s | cpu max 4% lag p99 1.2ms send lag p99 1.2ms
+combined           p99   695 (no-outage p95   557 p99   695) | err 0.00% shed 0.00% part 0.00% stale 0.00% | rpc/q 16.5 extra 3.42% | cpu mean 2% max 3% (machine max 3%) lag p99 1.3ms
+      0- 26s offered   23 goodput   23/s (partial    0, shed    0) | ok p50  355 p95  557 p99  695 | hedges 3.4% | settle 0s | cpu max 3% lag p99 1.3ms send lag p99 1.3ms
+protect            p99   697 (no-outage p95   556 p99   697) | err 0.00% shed 0.00% part 0.00% stale 0.00% | rpc/q 16.5 extra 3.42% | cpu mean 2% max 3% (machine max 3%) lag p99 1.3ms
+      0- 26s offered   23 goodput   23/s (partial    0, shed    0) | ok p50  354 p95  556 p99  697 | hedges 3.4% | settle 0s | cpu max 3% lag p99 1.3ms send lag p99 1.5ms
+== -seed 3 -uniform -shards 16 -workers 2 -max-missing 1 -outage-rate 0 -median 120ms -deadline 1s -phases 26s@22 -hang 0 -err 0 -slow 0 -max-concurrency 18 -exp baseline,combined,protect -tag nofault
+[nofault] trace: 578 requests, 0 outage events, seed 3, 12 CPUs
+baseline           p99   746 (no-outage p95   598 p99   746) | err 0.00% shed 0.00% part 0.00% stale 0.00% | rpc/q 16.0 extra 0.00% | cpu mean 2% max 2% (machine max 3%) lag p99 1.3ms
+      0- 26s offered   22 goodput   22/s (partial    0, shed    0) | ok p50  352 p95  598 p99  746 | hedges 0.0% | settle 0s | cpu max 3% lag p99 1.3ms send lag p99 1.3ms
+combined           p99   661 (no-outage p95   560 p99   661) | err 0.00% shed 0.00% part 0.00% stale 0.00% | rpc/q 16.6 extra 3.88% | cpu mean 1% max 2% (machine max 3%) lag p99 1.5ms
+      0- 26s offered   22 goodput   22/s (partial    0, shed    0) | ok p50  347 p95  560 p99  661 | hedges 3.8% | settle 0s | cpu max 3% lag p99 1.5ms send lag p99 1.5ms
+protect            p99   659 (no-outage p95   559 p99   659) | err 0.00% shed 0.00% part 0.00% stale 0.00% | rpc/q 16.6 extra 3.88% | cpu mean 1% max 2% (machine max 3%) lag p99 1.3ms
+      0- 26s offered   22 goodput   22/s (partial    0, shed    0) | ok p50  347 p95  559 p99  659 | hedges 3.8% | settle 0s | cpu max 3% lag p99 1.3ms send lag p99 1.4ms
+BLOCK F DONE

@@ -116,6 +116,12 @@ type Faults struct {
 type Stats struct {
 	Requests, Rejected, Canceled atomic.Int64
 	BusyNanos, WastedNanos       atomic.Int64 // wasted = time spent after the caller gave up
+
+	// Queueing model only (Server.Workers > 0).
+	WorkerNanos       atomic.Int64 // time requests held a worker
+	WorkerWastedNanos atomic.Int64 // the part held by requests that were then cancelled
+	QueueNanos        atomic.Int64 // time requests waited for a worker
+	ExpiredInQueue    atomic.Int64 // requests that gave up before getting a worker
 }
 
 type Server struct {
@@ -123,13 +129,78 @@ type Server struct {
 	Index          *Index
 	Median         time.Duration
 	Sigma          float64
-	MaxConcurrency int64
-	CheckCancel    bool // stop work when the request is cancelled or past deadline
-	Faults         *Faults
-	Phase          time.Duration
-	Stats          *Stats
+	MaxConcurrency int64 // requests admitted at once, waiting ones included; more get a 503
+	// Workers is the number of requests served at once. Others wait in FIFO
+	// order, so latency grows with load and the replica has a real capacity of
+	// Workers / mean service time. 0 keeps the original model, in which service
+	// time does not depend on load.
+	Workers     int
+	CheckCancel bool // stop work when the request is cancelled or past deadline
+	Faults      *Faults
+	Phase       time.Duration
+	Stats       *Stats
 
-	inflight atomic.Int64
+	inflight  atomic.Int64
+	lastQueue atomic.Int64 // queueing delay of the last request that got a worker
+	holdEWMA  atomic.Int64 // moving average of the time a request holds a worker; 0 = none yet
+	slotOnce  sync.Once
+	slots     chan struct{}
+}
+
+// observeHold updates the moving average of worker hold time (weight 0.2).
+func (s *Server) observeHold(d int64) {
+	for {
+		old := s.holdEWMA.Load()
+		nv := d
+		if old != 0 {
+			nv = old + (d-old)/5
+		}
+		if nv == 0 {
+			nv = 1 // keep 0 for "no estimate"
+		}
+		if s.holdEWMA.CompareAndSwap(old, nv) {
+			return
+		}
+	}
+}
+
+// fullQueueWait estimates the wait of a request refused with n in flight
+// (itself included): the requests ahead of it and one more must leave the
+// workers first. The last measured wait would understate it (it may come
+// from a request that found a free worker), and before any request has
+// been served there is no estimate.
+func (s *Server) fullQueueWait(n int64) (time.Duration, bool) {
+	hold := s.holdEWMA.Load()
+	if s.Workers <= 0 || hold == 0 {
+		return 0, false
+	}
+	ahead := n - 1 - int64(s.Workers)
+	if ahead < 0 {
+		ahead = 0
+	}
+	est := time.Duration((ahead + 1) * hold / int64(s.Workers))
+	if last := time.Duration(s.lastQueue.Load()); last > est {
+		est = last
+	}
+	return est, true
+}
+
+// acquireWorker waits for a free worker. It returns false, without holding a
+// worker, if ctx ends first. Blocked channel senders are served in FIFO order.
+func (s *Server) acquireWorker(ctx context.Context) bool {
+	s.slotOnce.Do(func() { s.slots = make(chan struct{}, s.Workers) })
+	t0 := time.Now()
+	defer func() { s.Stats.QueueNanos.Add(int64(time.Since(t0))) }()
+	select {
+	case s.slots <- struct{}{}:
+		if ctx.Err() == nil {
+			return true
+		}
+		<-s.slots // both were ready: do not serve a request nobody waits for
+	case <-ctx.Done():
+	}
+	s.Stats.ExpiredInQueue.Add(1)
+	return false
 }
 
 func (s *Server) reloading(now time.Time) bool {
@@ -184,6 +255,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer s.inflight.Add(-1)
 	w.Header().Set("X-Inflight", strconv.FormatInt(n, 10))
 	if s.MaxConcurrency > 0 && n > s.MaxConcurrency {
+		if est, ok := s.fullQueueWait(n); ok {
+			w.Header().Set("X-Queue-Delay", strconv.FormatInt(int64(est), 10))
+		}
 		s.Stats.Rejected.Add(1)
 		http.Error(w, "overloaded", http.StatusServiceUnavailable)
 		return
@@ -214,7 +288,35 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 
-	d, hang, fail := s.serviceTime(rid, start)
+	if s.Workers > 0 {
+		// Without cancellation checks a request keeps its place in the queue
+		// and is served even if its caller has gone.
+		wctx := ctx
+		if !s.CheckCancel {
+			wctx = context.WithoutCancel(ctx)
+		}
+		if !s.acquireWorker(wctx) {
+			s.Stats.Canceled.Add(1)
+			http.Error(w, "cancelled", http.StatusGatewayTimeout)
+			return
+		}
+		held := time.Now()
+		qd := held.Sub(start)
+		s.lastQueue.Store(int64(qd))
+		w.Header().Set("X-Queue-Delay", strconv.FormatInt(int64(qd), 10))
+		defer func() {
+			<-s.slots
+			d := int64(time.Since(held))
+			s.observeHold(d)
+			s.Stats.WorkerNanos.Add(d)
+			if ctx.Err() != nil {
+				s.Stats.WorkerWastedNanos.Add(d)
+			}
+		}()
+	}
+
+	began := time.Now()                        // service starts here; equal to start without a queue
+	d, hang, fail := s.serviceTime(rid, began) // faults as of service start, after any queueing
 	if fail {
 		http.Error(w, "replica error", http.StatusInternalServerError)
 		return
@@ -226,7 +328,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "cancelled", http.StatusGatewayTimeout)
 		return
 	}
-	if remain := d - time.Since(start); remain > 0 {
+	if remain := d - time.Since(began); remain > 0 {
 		if s.CheckCancel {
 			t := time.NewTimer(remain)
 			select {
@@ -247,5 +349,5 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(Response{Shard: s.Shard, Replica: s.Replica, Version: s.version(start), Hits: hits})
+	json.NewEncoder(w).Encode(Response{Shard: s.Shard, Replica: s.Replica, Version: s.version(began), Hits: hits})
 }

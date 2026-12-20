@@ -1,0 +1,37 @@
+== -seed 1 -uniform -shards 16 -workers 2 -max-missing 1 -outage-rate 0 -median 120ms -deadline 1s -phases 6s@22,10s@90,10s@22 -max-concurrency 18 -exp protect -budget 0.05 -km -tag overload-budget-0.05-km
+[overload-budget-0.05-km] trace: 1303 requests, 0 outage events, seed 1, 12 CPUs
+protect            p99   992 (no-outage p95   991 p99   992) | err 3.84% shed 43.75% part 2.15% stale 0.00% | rpc/q 9.2 extra 1.81% | cpu mean 2% max 5% (machine max 5%) lag p99 1.4ms
+      0-  6s offered   24 goodput   24/s (partial    0, shed    0) | ok p50  355 p95  549 p99  991 | hedges 4.9% | settle 0s | cpu max 3% lag p99 1.3ms send lag p99 1.3ms
+      6- 16s offered   94 goodput   32/s (partial    2, shed   57) | ok p50  625 p95  992 p99  993 | hedges 0.8% | settle -1s | cpu max 5% lag p99 1.4ms send lag p99 1.5ms
+     16- 26s offered   22 goodput   22/s (partial    0, shed    0) | ok p50  386 p95  694 p99  982 | hedges 0.6% | settle 1s | cpu max 2% lag p99 1.4ms send lag p99 1.5ms
+== -seed 1 -uniform -shards 16 -workers 2 -max-missing 1 -outage-rate 0 -median 120ms -deadline 1s -phases 6s@22,10s@90,10s@22 -max-concurrency 18 -exp protect -budget 0.075 -km -tag overload-budget-0.075-km
+[overload-budget-0.075-km] trace: 1303 requests, 0 outage events, seed 1, 12 CPUs
+protect            p99   992 (no-outage p95   991 p99   992) | err 3.99% shed 42.44% part 2.23% stale 0.00% | rpc/q 9.4 extra 2.35% | cpu mean 2% max 5% (machine max 5%) lag p99 1.3ms
+      0-  6s offered   24 goodput   24/s (partial    0, shed    0) | ok p50  353 p95  523 p99  810 | hedges 6.6% | settle 0s | cpu max 3% lag p99 1.3ms send lag p99 1.2ms
+      6- 16s offered   94 goodput   34/s (partial    3, shed   55) | ok p50  655 p95  991 p99  992 | hedges 1.4% | settle -1s | cpu max 5% lag p99 1.3ms send lag p99 1.3ms
+     16- 26s offered   22 goodput   22/s (partial    0, shed    0) | ok p50  389 p95  756 p99  941 | hedges 0.3% | settle 1s | cpu max 3% lag p99 1.3ms send lag p99 1.4ms
+== -seed 2 -uniform -shards 16 -workers 2 -max-missing 1 -outage-rate 0 -median 120ms -deadline 1s -phases 6s@22,10s@90,10s@22 -max-concurrency 18 -exp protect -budget 0.05 -km -tag overload-budget-0.05-km
+[overload-budget-0.05-km] trace: 1247 requests, 0 outage events, seed 2, 12 CPUs
+protect            p99   992 (no-outage p95   991 p99   992) | err 4.17% shed 42.02% part 1.60% stale 0.00% | rpc/q 9.4 extra 1.69% | cpu mean 2% max 5% (machine max 6%) lag p99 1.2ms
+      0-  6s offered   21 goodput   21/s (partial    0, shed    0) | ok p50  333 p95  498 p99  565 | hedges 4.5% | settle 0s | cpu max 2% lag p99 1.2ms send lag p99 1.1ms
+      6- 16s offered   90 goodput   32/s (partial    2, shed   52) | ok p50  641 p95  991 p99  992 | hedges 1.0% | settle -1s | cpu max 6% lag p99 1.2ms send lag p99 1.2ms
+     16- 26s offered   22 goodput   22/s (partial    0, shed    0) | ok p50  380 p95  675 p99  874 | hedges 0.6% | settle 1s | cpu max 2% lag p99 1.3ms send lag p99 1.5ms
+== -seed 2 -uniform -shards 16 -workers 2 -max-missing 1 -outage-rate 0 -median 120ms -deadline 1s -phases 6s@22,10s@90,10s@22 -max-concurrency 18 -exp protect -budget 0.075 -km -tag overload-budget-0.075-km
+[overload-budget-0.075-km] trace: 1247 requests, 0 outage events, seed 2, 12 CPUs
+protect            p99   992 (no-outage p95   991 p99   992) | err 4.25% shed 41.78% part 1.76% stale 0.00% | rpc/q 9.5 extra 1.93% | cpu mean 2% max 5% (machine max 5%) lag p99 1.3ms
+      0-  6s offered   21 goodput   21/s (partial    0, shed    0) | ok p50  327 p95  448 p99  556 | hedges 4.5% | settle 0s | cpu max 3% lag p99 1.3ms send lag p99 1.2ms
+      6- 16s offered   90 goodput   32/s (partial    2, shed   52) | ok p50  639 p95  991 p99  992 | hedges 1.3% | settle -1s | cpu max 5% lag p99 1.3ms send lag p99 1.3ms
+     16- 26s offered   22 goodput   22/s (partial    0, shed    0) | ok p50  374 p95  688 p99  839 | hedges 0.5% | settle 1s | cpu max 3% lag p99 1.3ms send lag p99 1.4ms
+== -seed 3 -uniform -shards 16 -workers 2 -max-missing 1 -outage-rate 0 -median 120ms -deadline 1s -phases 6s@22,10s@90,10s@22 -max-concurrency 18 -exp protect -budget 0.05 -km -tag overload-budget-0.05-km
+[overload-budget-0.05-km] trace: 1266 requests, 0 outage events, seed 3, 12 CPUs
+protect            p99   992 (no-outage p95   991 p99   992) | err 4.11% shed 41.00% part 2.21% stale 0.00% | rpc/q 9.6 extra 1.55% | cpu mean 2% max 5% (machine max 6%) lag p99 1.3ms
+      0-  6s offered   20 goodput   20/s (partial    0, shed    0) | ok p50  326 p95  477 p99  556 | hedges 3.8% | settle 0s | cpu max 3% lag p99 1.3ms send lag p99 3.1ms
+      6- 16s offered   92 goodput   35/s (partial    2, shed   52) | ok p50  768 p95  991 p99  992 | hedges 1.2% | settle -1s | cpu max 6% lag p99 1.3ms send lag p99 1.3ms
+     16- 26s offered   23 goodput   23/s (partial    0, shed    0) | ok p50  429 p95  824 p99  992 | hedges 0.3% | settle 0s | cpu max 3% lag p99 1.3ms send lag p99 1.6ms
+== -seed 3 -uniform -shards 16 -workers 2 -max-missing 1 -outage-rate 0 -median 120ms -deadline 1s -phases 6s@22,10s@90,10s@22 -max-concurrency 18 -exp protect -budget 0.075 -km -tag overload-budget-0.075-km
+[overload-budget-0.075-km] trace: 1266 requests, 0 outage events, seed 3, 12 CPUs
+protect            p99   992 (no-outage p95   991 p99   992) | err 3.87% shed 44.08% part 1.66% stale 0.00% | rpc/q 9.2 extra 2.30% | cpu mean 2% max 5% (machine max 5%) lag p99 1.3ms
+      0-  6s offered   20 goodput   20/s (partial    0, shed    0) | ok p50  326 p95  460 p99  542 | hedges 4.0% | settle 0s | cpu max 2% lag p99 1.2ms send lag p99 1.2ms
+      6- 16s offered   92 goodput   31/s (partial    2, shed   56) | ok p50  679 p95  991 p99  992 | hedges 2.0% | settle -1s | cpu max 5% lag p99 1.2ms send lag p99 1.3ms
+     16- 26s offered   23 goodput   23/s (partial    0, shed    0) | ok p50  391 p95  681 p99  857 | hedges 1.0% | settle 1s | cpu max 3% lag p99 1.3ms send lag p99 1.4ms
+BLOCK KO DONE

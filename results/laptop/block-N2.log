@@ -1,0 +1,10 @@
+== -seed 2 -tag nominal
+[nominal] trace: 4079 requests, 13 outage events, seed 2, 12 CPUs
+baseline           p99   392 (no-outage p95   334 p99   392) | err 6.94% shed 0.00% part 0.00% stale 0.00% | rpc/q 64.0 extra 0.00% | cpu mean 7% max 11% (machine max 13%) lag p99 1.5ms
+hedge              p99   390 (no-outage p95    57 p99   328) | err 1.05% shed 0.00% part 0.00% stale 0.00% | rpc/q 67.2 extra 5.01% | cpu mean 8% max 16% (machine max 16%) lag p99 1.5ms
+coalesce           p99   392 (no-outage p95   317 p99   392) | err 5.39% shed 0.00% part 0.00% stale 8.14% | rpc/q 51.2 extra 0.00% | cpu mean 6% max 9% (machine max 10%) lag p99 1.4ms
+coalesce-noiso     p99   392 (no-outage p95   318 p99   391) | err 6.03% shed 0.00% part 0.00% stale 7.55% | rpc/q 51.2 extra 0.00% | cpu mean 5% max 8% (machine max 10%) lag p99 1.5ms
+partial            p99   392 (no-outage p95   333 p99   392) | err 0.10% shed 0.00% part 6.84% stale 0.00% | rpc/q 64.0 extra 0.00% | cpu mean 9% max 27% (machine max 20%) lag p99 1.5ms
+combined           p99   342 (no-outage p95    64 p99   310) | err 0.00% shed 0.00% part 0.64% stale 1.89% | rpc/q 55.8 extra 5.00% | cpu mean 9% max 21% (machine max 22%) lag p99 1.4ms
+combined-nocancel  p99   320 (no-outage p95    61 p99   276) | err 0.00% shed 0.00% part 0.64% stale 1.25% | rpc/q 56.0 extra 5.00% | cpu mean 7% max 26% (machine max 21%) lag p99 1.5ms
+BLOCK N2 DONE

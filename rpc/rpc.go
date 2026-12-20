@@ -5,7 +5,9 @@
 // server derives its own context from it, so the deadline holds even if a
 // cancellation is not delivered. Cancelling the client context closes the
 // HTTP/1.1 connection, which cancels the server's request context.
-// The server reports its in-flight count in X-Inflight (load signal).
+// The server reports its in-flight count in X-Inflight (load signal) and, in
+// the queueing model, how long the request waited for a worker in
+// X-Queue-Delay (nanoseconds; on a 503, its estimate of a full queue's wait).
 package rpc
 
 import (
@@ -13,6 +15,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strconv"
 	"sync/atomic"
@@ -50,33 +53,53 @@ type Replica struct {
 // Load is the replica's last reported in-flight count.
 func (r *Replica) Load() int64 { return r.load.Load() }
 
+// Meta is what a reply says about the replica besides its answer.
+type Meta struct {
+	QueueDelay    time.Duration // time the request waited for a worker
+	HasQueueDelay bool          // false without a queue, or if no reply came
+}
+
 func (r *Replica) Call(ctx context.Context, req Request) (shard.Response, error) {
+	out, _, err := r.CallMeta(ctx, req)
+	return out, err
+}
+
+// CallMeta is Call that also returns the replica's load report.
+func (r *Replica) CallMeta(ctx context.Context, req Request) (shard.Response, Meta, error) {
 	var out shard.Response
+	var meta Meta
 	url := r.Base + "/s?qh=" + strconv.FormatUint(req.QH, 10) + "&rid=" + strconv.FormatUint(req.RID, 10) + "&k=" + strconv.Itoa(req.K)
 	hr, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
-		return out, err
+		return out, meta, err
 	}
 	if dl, ok := ctx.Deadline(); ok {
 		hr.Header.Set("X-Deadline", strconv.FormatInt(dl.UnixNano(), 10))
 	}
 	resp, err := r.Client.Do(hr)
 	if err != nil {
-		return out, err
+		return out, meta, err
 	}
 	defer resp.Body.Close()
 	if v, err := strconv.ParseInt(resp.Header.Get("X-Inflight"), 10, 64); err == nil {
 		r.load.Store(v)
 	}
+	if v, err := strconv.ParseInt(resp.Header.Get("X-Queue-Delay"), 10, 64); err == nil {
+		meta.QueueDelay, meta.HasQueueDelay = time.Duration(v), true
+	}
+	if resp.StatusCode != http.StatusOK {
+		// Drain the short error body so the connection can be reused.
+		io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+	}
 	switch resp.StatusCode {
 	case http.StatusOK:
 	case http.StatusServiceUnavailable:
-		return out, ErrOverloaded
+		return out, meta, ErrOverloaded
 	default:
-		return out, fmt.Errorf("%w: status %d", ErrServer, resp.StatusCode)
+		return out, meta, fmt.Errorf("%w: status %d", ErrServer, resp.StatusCode)
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
-		return out, err
+		return out, meta, err
 	}
-	return out, nil
+	return out, meta, nil
 }

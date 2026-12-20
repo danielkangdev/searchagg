@@ -413,3 +413,74 @@ func TestPickPrimaryIsUsed(t *testing.T) {
 		t.Fatal("primary choice ignored")
 	}
 }
+
+func TestNoFailoverOnMatchingError(t *testing.T) {
+	overloaded := errors.New("overloaded")
+	a := &fake{delay: ms(1), err: overloaded, name: "a"}
+	b := &fake{delay: ms(2), name: "b"}
+	c := client(a, b)
+	c.NoFailover = func(err error) bool { return errors.Is(err, overloaded) }
+	start := time.Now()
+	_, err := c.Query(context.Background(), "q")
+	if !errors.Is(err, overloaded) || b.calls.Load() != 0 {
+		t.Fatalf("err=%v calls on b=%d", err, b.calls.Load())
+	}
+	if time.Since(start) >= ms(20) {
+		t.Fatal("waited for the hedge timer after a rejection")
+	}
+	if c.Stats.FailoversSkipped.Load() != 1 || c.Stats.Failovers.Load() != 0 || c.Budget.tokens != 10 {
+		t.Fatalf("skipped=%d failovers=%d tokens=%.1f", c.Stats.FailoversSkipped.Load(), c.Stats.Failovers.Load(), c.Budget.tokens)
+	}
+	// Other errors still fail over.
+	a.err = errors.New("conn reset")
+	r, err := c.Query(context.Background(), "q")
+	if err != nil || r.Value != "b" {
+		t.Fatalf("got %+v %v", r, err)
+	}
+}
+
+// In a total collapse no primary succeeds. The breaker must still see the
+// primaries that ran into the deadline, or it never has enough samples to
+// open and keeps allowing hedges.
+func TestBreakerOpensWhenNoPrimarySucceeds(t *testing.T) {
+	a, b := &fake{delay: ms(2), name: "a"}, &fake{delay: ms(2), name: "b"}
+	c := client(a, b)
+	c.ShardDeadline = 30 * time.Millisecond
+	c.HedgeDelay = func() time.Duration { return time.Hour } // no hedges: primaries only
+	c.Breaker = &Breaker{Bucket: 10 * time.Millisecond, FastBuckets: 5, SlowWindow: time.Second,
+		Ratio: 2, MinSamples: 5, Cooldown: time.Second}
+	for i := 0; i < 40; i++ { // healthy baseline of about 2 ms
+		if _, err := c.Query(context.Background(), "q"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a.delay, b.delay = time.Hour, time.Hour
+	var wg sync.WaitGroup
+	for i := 0; i < 20; i++ {
+		wg.Add(1)
+		go func() { defer wg.Done(); c.Query(context.Background(), "q") }()
+	}
+	wg.Wait()
+	if c.Breaker.Allow(time.Now()) {
+		t.Fatal("breaker allows hedges while every primary times out")
+	}
+}
+
+// A caller that gives up early says nothing about how slow the replica is:
+// only a deadline expiry gives the breaker a lower bound.
+func TestBreakerIgnoresEarlyParentCancel(t *testing.T) {
+	a, b := &fake{delay: time.Hour, name: "a"}, &fake{delay: time.Hour, name: "b"}
+	c := client(a, b)
+	c.HedgeDelay = func() time.Duration { return time.Hour }
+	c.Breaker = &Breaker{Bucket: 10 * time.Millisecond, FastBuckets: 5, SlowWindow: time.Second, Ratio: 2, MinSamples: 1, Cooldown: time.Second}
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() { time.Sleep(5 * time.Millisecond); cancel() }()
+	c.Query(ctx, "q")
+	c.Breaker.mu.Lock()
+	defer c.Breaker.mu.Unlock()
+	for _, n := range c.Breaker.counts {
+		if n != 0 {
+			t.Fatal("early cancellation recorded as a latency")
+		}
+	}
+}

@@ -9,7 +9,8 @@
 //   - Two budget layers: an instance-wide budget (total extra traffic) and a
 //     per-shard budget (protects the surviving replicas of one slow shard).
 //   - At most two requests per call; the loser is cancelled.
-//   - A primary that fails early triggers an immediate failover.
+//   - A primary that fails early triggers an immediate failover, unless
+//     NoFailover matches the error.
 //   - A breaker turns hedging off when hedges stop winning (all replicas slow).
 package hedge
 
@@ -131,7 +132,10 @@ func (b *Breaker) roll(now time.Time) {
 	}
 }
 
-// Observe records one successful primary latency.
+// Observe records one primary latency: a successful one, or a lower bound
+// for a primary that never answered (cancelled by its hedge or by the
+// deadline). Without the bounds, a total collapse leaves the breaker with
+// too few samples to judge, and it keeps allowing hedges.
 func (b *Breaker) Observe(d time.Duration, now time.Time) {
 	if b == nil {
 		return
@@ -179,10 +183,21 @@ func (b *Breaker) Open(now time.Time) bool {
 	return now.Before(b.openUntil)
 }
 
-// LatencyTracker keeps the last N primary latencies and serves their p95.
+// LatencyTracker keeps the last N primary latencies and serves their p95,
+// recomputed every recomputeEvery samples.
+//
+// A primary cancelled because its hedge answered first has no latency, only
+// a lower bound: it took longer than the time it ran. Dropping it removes
+// the slowest samples, so the p95 comes out low and more than 5% of requests
+// cross it (the hedge rate exceeds the target; see TestTrackerBias). With
+// Censored set, ObserveCensored keeps such a bound as a right-censored
+// sample and the p95 is read from the Kaplan-Meier estimate of the latency
+// distribution over the window. Without it, ObserveCensored does nothing.
 type LatencyTracker struct {
+	Censored bool
+
 	mu    sync.Mutex
-	buf   []time.Duration
+	buf   []sample
 	i     int
 	full  bool
 	p95   atomic.Int64
@@ -190,32 +205,71 @@ type LatencyTracker struct {
 	seen  int
 }
 
+type sample struct {
+	d        time.Duration
+	censored bool // the latency is only known to be above d
+}
+
 func NewLatencyTracker(n, recomputeEvery int, initial time.Duration) *LatencyTracker {
-	t := &LatencyTracker{buf: make([]time.Duration, n), every: recomputeEvery}
+	t := &LatencyTracker{buf: make([]sample, n), every: recomputeEvery}
 	t.p95.Store(int64(initial))
 	return t
 }
 
-func (t *LatencyTracker) Observe(d time.Duration) {
+// Observe records one completed primary latency.
+func (t *LatencyTracker) Observe(d time.Duration) { t.add(sample{d, false}) }
+
+// ObserveCensored records a primary that was cancelled after running for d.
+func (t *LatencyTracker) ObserveCensored(d time.Duration) {
+	if t.Censored {
+		t.add(sample{d, true})
+	}
+}
+
+func (t *LatencyTracker) add(x sample) {
 	t.mu.Lock()
-	t.buf[t.i] = d
+	t.buf[t.i] = x
 	t.i = (t.i + 1) % len(t.buf)
 	if t.i == 0 {
 		t.full = true
 	}
 	t.seen++
-	if t.seen%t.every == 0 {
-		n := len(t.buf)
-		if !t.full {
-			n = t.i
-		}
-		s := append([]time.Duration(nil), t.buf[:n]...)
+	if t.seen%t.every != 0 {
 		t.mu.Unlock()
-		sort.Slice(s, func(a, b int) bool { return s[a] < s[b] })
-		t.p95.Store(int64(s[(len(s)*95)/100]))
 		return
 	}
+	n := len(t.buf)
+	if !t.full {
+		n = t.i
+	}
+	s := append([]sample(nil), t.buf[:n]...)
 	t.mu.Unlock()
+	t.p95.Store(int64(quantile95(s)))
+}
+
+// quantile95 returns the smallest latency at which the Kaplan-Meier
+// survival estimate falls below 5%. Without censored samples this is the
+// order statistic at index len*95/100, as before censoring was added. If
+// censoring leaves the estimate above 5% at the last event, it returns the
+// largest sample: the p95 is at least that.
+func quantile95(s []sample) time.Duration {
+	sort.Slice(s, func(a, b int) bool {
+		if s[a].d != s[b].d {
+			return s[a].d < s[b].d
+		}
+		return !s[a].censored && s[b].censored // events first on ties
+	})
+	surv := 1.0
+	for i, x := range s {
+		if x.censored {
+			continue
+		}
+		surv *= 1 - 1/float64(len(s)-i)
+		if surv < 0.05-1e-9 {
+			return x.d
+		}
+	}
+	return s[len(s)-1].d
 }
 
 func (t *LatencyTracker) P95() time.Duration { return time.Duration(t.p95.Load()) }
@@ -232,6 +286,7 @@ type Stats struct {
 	SuppressedBreaker  atomic.Int64
 	SuppressedLimiter  atomic.Int64
 	ShedPrimaries      atomic.Int64
+	FailoversSkipped   atomic.Int64 // failovers not sent because NoFailover matched
 	ExtraWins          atomic.Int64
 	FailoverWins       atomic.Int64 // subset of ExtraWins sent as failovers
 }
@@ -249,7 +304,11 @@ type ShardClient[Req, Resp any] struct {
 	Breaker       *Breaker
 	Tracker       *LatencyTracker
 	DisableHedge  bool // failover on error still happens
-	Stats         *Stats
+	// NoFailover, if set, reports errors after which no failover is sent,
+	// such as an overload rejection: in a cluster-wide overload the other
+	// replicas are overloaded too, and a failover only adds load.
+	NoFailover func(error) bool
+	Stats      *Stats
 	// PickPrimary chooses the primary replica for a request; nil = round robin.
 	// A hash of the request id spreads load like round robin but sends the same
 	// request to the same replica in every run, which keeps experiments paired.
@@ -354,7 +413,9 @@ func (c *ShardClient[Req, Resp]) Query(parent context.Context, req Req) (Result[
 	c.ShardBudget.OnPrimary()
 	c.Stats.Primaries.Add(1)
 	c.reserve(primary, 0)
+	pstart := time.Now()
 	c.send(ctx, primary, req, out)
+	primaryDone := false
 	outstanding, extraSent, extraReplica, extraFailover := 1, false, -1, false
 	var errs []error
 
@@ -416,6 +477,9 @@ func (c *ShardClient[Req, Resp]) Query(parent context.Context, req Req) (Result[
 		select {
 		case r := <-out:
 			outstanding--
+			if r.replica == primary {
+				primaryDone = true
+			}
 			if r.replica == primary && r.err == nil {
 				if c.Tracker != nil {
 					c.Tracker.Observe(r.took)
@@ -424,6 +488,14 @@ func (c *ShardClient[Req, Resp]) Query(parent context.Context, req Req) (Result[
 			}
 			if r.err == nil {
 				won := r.replica == extraReplica
+				if won && !primaryDone {
+					// The primary is cancelled: it took longer than this.
+					el := time.Since(pstart)
+					if c.Tracker != nil {
+						c.Tracker.ObserveCensored(el)
+					}
+					c.Breaker.Observe(el, time.Now())
+				}
 				if won {
 					c.Stats.ExtraWins.Add(1)
 					if extraFailover {
@@ -434,7 +506,11 @@ func (c *ShardClient[Req, Resp]) Query(parent context.Context, req Req) (Result[
 			}
 			errs = append(errs, r.err)
 			if !extraSent && ctx.Err() == nil {
-				tryExtra(true)
+				if c.NoFailover != nil && c.NoFailover(r.err) {
+					c.Stats.FailoversSkipped.Add(1)
+				} else {
+					tryExtra(true)
+				}
 			}
 			if outstanding == 0 {
 				return Result[Resp]{ExtraSent: extraSent}, errors.Join(errs...)
@@ -443,6 +519,17 @@ func (c *ShardClient[Req, Resp]) Query(parent context.Context, req Req) (Result[
 			timerC = nil
 			tryExtra(false)
 		case <-ctx.Done():
+			if !primaryDone {
+				el := time.Since(pstart)
+				if c.Tracker != nil {
+					c.Tracker.ObserveCensored(el) // valid for Kaplan-Meier whatever ended it
+				}
+				if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+					// A deadline bounds the latency; a caller that left early
+					// says nothing about it.
+					c.Breaker.Observe(el, time.Now())
+				}
+			}
 			return Result[Resp]{ExtraSent: extraSent}, errors.Join(append(errs, ctx.Err())...)
 		}
 	}

@@ -8,12 +8,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"sort"
 	"strconv"
 	"sync/atomic"
 	"time"
 
+	"searchagg/admit"
 	"searchagg/coalesce"
 	"searchagg/hedge"
 	"searchagg/metrics"
@@ -34,6 +36,9 @@ type Config struct {
 	SatLimit                     int64 // client-side in-flight cap per replica for extras
 	QueueLimit                   int64 // server-reported in-flight above which no extras go there
 	Breaker                      bool
+	// CensoredTracker keeps primaries cancelled by a winning hedge as
+	// right-censored samples of the p95 hedge delay (hedge.LatencyTracker).
+	CensoredTracker bool
 
 	Partial    bool
 	MaxMissing int
@@ -51,6 +56,13 @@ type Config struct {
 
 	RPCLimit   int64 // cap on all shard RPCs in flight from this instance
 	Tombstones *shard.Tombstones
+
+	// Admission, if set, sheds whole queries before any shard RPC when the
+	// shards report a standing queue (see package admit).
+	Admission *admit.Config
+	// NoOverloadFailover sends no failover after a replica rejects a request
+	// as overloaded.
+	NoOverloadFailover bool
 }
 
 type Hit struct {
@@ -88,10 +100,14 @@ func (e *IncompleteError) Error() string {
 
 var ErrDegraded = errors.New("agg: coalescing limit reached and no stale result")
 
+// ErrShed means admission control refused the query before any shard RPC.
+var ErrShed = errors.New("agg: overloaded, query shed")
+
 type Aggregator struct {
 	cfg     Config
 	clients []*hedge.ShardClient[rpc.Request, shard.Response]
 	HStats  *hedge.Stats
+	Admit   *admit.Controller // nil without admission control
 	group   *coalesce.Group[*Result]
 	cache   *coalesce.Cache[*Result]
 	rpcs    *coalesce.RPCLimiter
@@ -118,18 +134,31 @@ func New(cfg Config) *Aggregator {
 	if !cfg.Hedge {
 		inst = hedge.NewBudget(0, 0) // baseline: no extra requests at all
 	}
+	if cfg.Admission != nil {
+		n := 0
+		for _, reps := range cfg.Replicas {
+			n += len(reps)
+		}
+		a.Admit = admit.New(*cfg.Admission, n)
+	}
 	var br *hedge.Breaker
 	if cfg.Breaker {
 		br = &hedge.Breaker{Bucket: 100 * time.Millisecond, FastBuckets: 10, SlowWindow: 60 * time.Second,
 			Ratio: 2, MinSamples: 200, Cooldown: 5 * time.Second}
 	}
+	idx := 0 // replica number across the cluster, for admission reports
 	for s := range cfg.Replicas {
 		reps := cfg.Replicas[s]
 		hr := make([]hedge.Replica[rpc.Request, shard.Response], len(reps))
 		for i, r := range reps {
 			hr[i] = r
+			if a.Admit != nil {
+				hr[i] = newReporting(r, idx, a.Admit)
+			}
+			idx++
 		}
 		tr := hedge.NewLatencyTracker(256, 32, 40*time.Millisecond)
+		tr.Censored = cfg.CensoredTracker
 		floor := cfg.HedgeFloor
 		c := &hedge.ShardClient[rpc.Request, shard.Response]{
 			Replicas:    hr,
@@ -151,6 +180,9 @@ func New(cfg Config) *Aggregator {
 				return func(r rpc.Request) int { return int(shard.Mix(r.RID^(s*0x9e3779b97f4a7c15)) % uint64(len(reps))) }
 			}(uint64(s)),
 		}
+		if cfg.NoOverloadFailover {
+			c.NoFailover = func(err error) bool { return errors.Is(err, rpc.ErrOverloaded) }
+		}
 		if cfg.QueueLimit > 0 {
 			c.Overloaded = func(i int) bool { return reps[i].Load() >= cfg.QueueLimit }
 		}
@@ -160,11 +192,52 @@ func New(cfg Config) *Aggregator {
 	return a
 }
 
+// reporting passes the queueing delay a replica reports to admission control.
+//
+// A request that expires in a shard queue gets no reply, so in a collapse,
+// when nearly all do, the reports would come only from the requests that
+// found a worker: the same survivorship bias as a latency tracker that drops
+// cancelled requests. So once a replica has replied with a delay (it has a
+// queue), a request to it that ends by its deadline without a reply counts
+// as a wait of at least the time it was out. A hung replica produces the
+// same samples; the median over replicas keeps one such replica from
+// deciding. Requests cancelled for other reasons (a hedge won, the caller
+// left) say nothing about the queue and are not counted.
+type reporting struct {
+	r      *rpc.Replica
+	idx    int
+	adm    *admit.Controller
+	queued *atomic.Bool // the replica has reported a queueing delay
+}
+
+func newReporting(r *rpc.Replica, idx int, adm *admit.Controller) reporting {
+	return reporting{r, idx, adm, &atomic.Bool{}}
+}
+
+func (p reporting) Call(ctx context.Context, req rpc.Request) (shard.Response, error) {
+	start := time.Now()
+	resp, meta, err := p.r.CallMeta(ctx, req)
+	switch {
+	case meta.HasQueueDelay && errors.Is(err, rpc.ErrOverloaded):
+		// Refused by a full queue: like an expiry, the request was not
+		// served, and its estimated wait must not be hidden by replies that
+		// found a free worker.
+		p.queued.Store(true)
+		p.adm.ObserveExpiry(p.idx, meta.QueueDelay, time.Now())
+	case meta.HasQueueDelay:
+		p.queued.Store(true)
+		p.adm.Observe(p.idx, meta.QueueDelay, time.Now())
+	case err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) && p.queued.Load():
+		p.adm.ObserveExpiry(p.idx, time.Since(start), time.Now())
+	}
+	return resp, err
+}
+
 func (a *Aggregator) registerMetrics() {
 	r := a.Reg
 	a.latency = r.Histogram("agg_request_duration_seconds", "Time from request receipt to response, including timeouts.", metrics.LatencyBuckets)
 	a.outcomes = map[string]*metrics.Counter{}
-	for _, o := range []string{"complete", "partial", "stale", "error"} {
+	for _, o := range []string{"complete", "partial", "stale", "error", "shed"} {
 		a.outcomes[o] = r.Counter("agg_requests_total", "Requests by outcome.", "outcome", o)
 	}
 	a.coal = map[string]*metrics.Counter{}
@@ -185,6 +258,19 @@ func (a *Aggregator) registerMetrics() {
 		r.CounterFunc("agg_hedge_suppressed_total", "Extra RPCs not sent, by reason.", f(v), "reason", reason)
 	}
 	r.CounterFunc("agg_shard_rpcs_shed_total", "Primary RPCs refused by the RPC limiter.", f(&st.ShedPrimaries))
+	r.CounterFunc("agg_failovers_skipped_total", "Failovers not sent after an overload rejection.", f(&st.FailoversSkipped))
+	if a.Admit != nil {
+		r.CounterFunc("agg_admission_total", "Fan-outs by admission decision.", f(&a.Admit.Admitted), "decision", "admitted")
+		r.CounterFunc("agg_admission_total", "Fan-outs by admission decision.", f(&a.Admit.Shed), "decision", "shed")
+		r.Gauge("agg_admission_limit", "Limit on fan-outs in flight.", a.Admit.Limit)
+		r.Gauge("agg_admission_signal_seconds", "Last window's queueing delay signal.", func() float64 {
+			d, ok := a.Admit.Signal()
+			if !ok {
+				return math.NaN() // no report yet
+			}
+			return d.Seconds()
+		})
+	}
 	r.CounterFunc("agg_fanouts_total", "Fan-outs started.", func() float64 { return float64(a.Fanouts.Load()) })
 	r.CounterFunc("agg_fanouts_with_extra_total", "Fan-outs with at least one extra RPC.", func() float64 { return float64(a.FanoutsWithExtra.Load()) })
 	r.Gauge("agg_rpcs_in_flight", "Shard RPCs in flight.", func() float64 { return float64(a.rpcs.InUse()) })
@@ -194,6 +280,14 @@ func (a *Aggregator) registerMetrics() {
 // fanout queries every shard and merges the global top-K.
 func (a *Aggregator) fanout(ctx context.Context, qh, rid uint64) (*Result, error) {
 	start := time.Now()
+	if a.Admit != nil {
+		// Shed the whole query, before any RPC: rejecting it shard by shard
+		// would waste the work of the shards that did answer.
+		if !a.Admit.TryAcquire(start) {
+			return nil, ErrShed
+		}
+		defer a.Admit.Release()
+	}
 	dl, _ := ctx.Deadline()
 	sctx, cancel := context.WithDeadline(ctx, dl.Add(-a.cfg.MergeReserve))
 	defer cancel()
@@ -252,8 +346,16 @@ func (a *Aggregator) Search(ctx context.Context, q string, rid uint64, fresh boo
 		ctx, cancel = context.WithTimeout(ctx, a.cfg.DefaultDeadline)
 		defer cancel()
 	}
-	return a.search(ctx, q, rid, fresh, true)
+	r, err := a.search(ctx, q, rid, fresh, true)
+	if errors.Is(err, ErrShed) {
+		if r, ok := a.staleFor(a.key(q), fresh); ok {
+			return r, nil
+		}
+	}
+	return r, err
 }
+
+func (a *Aggregator) key(q string) string { return q + "|k=" + strconv.Itoa(a.cfg.K) }
 
 func (a *Aggregator) search(ctx context.Context, q string, rid uint64, fresh, mayRetry bool) (*Result, error) {
 	qh := shard.HashString(q)
@@ -264,7 +366,7 @@ func (a *Aggregator) search(ctx context.Context, q string, rid uint64, fresh, ma
 		}
 		return r.withRole("direct"), nil
 	}
-	key := q + "|k=" + strconv.Itoa(a.cfg.K)
+	key := a.key(q)
 	dl, _ := ctx.Deadline()
 	c, leader, err := a.group.Join(key, func() (*Result, error) {
 		lctx, cancel := context.WithDeadline(context.WithoutCancel(ctx), dl)
@@ -322,7 +424,9 @@ func (a *Aggregator) isolate(ctx context.Context, key, q string, rid uint64, fre
 		return r, nil
 	}
 	dl, _ := ctx.Deadline()
-	if !mayRetry || time.Until(dl) < a.cfg.MinRetryBudget {
+	// A shed query is not retried: admission refused it because the shards
+	// are overloaded, and a retry would only ask again.
+	if errors.Is(cause, ErrShed) || !mayRetry || time.Until(dl) < a.cfg.MinRetryBudget {
 		return nil, cause
 	}
 	a.coal["retry"].Inc()
@@ -433,8 +537,13 @@ func (a *Aggregator) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	a.latency.Observe(time.Since(start).Seconds())
 	w.Header().Set("Content-Type", "application/json")
 	if err != nil {
-		a.outcomes["error"].Inc()
 		body := map[string]any{"error": err.Error()}
+		if errors.Is(err, ErrShed) {
+			a.outcomes["shed"].Inc()
+			body["shed"] = true
+		} else {
+			a.outcomes["error"].Inc()
+		}
 		var ie *IncompleteError
 		if errors.As(err, &ie) {
 			body["covered"], body["total"] = ie.Covered, ie.Total
