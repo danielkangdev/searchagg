@@ -1,0 +1,73 @@
+{
+  "capacity_frac": 0.99,
+  "capacity_qps": 1260,
+  "client_cpus": "8-11",
+  "deadline_ms": 300,
+  "empty_queries": false,
+  "events": "20s=kill $(cat data/real/searchd-1-0.pid); 40s=kill $(cat data/real/searchd-1-1.pid)",
+  "label": "laptop-12cpu",
+  "per_phase": [
+    {
+      "offered_qps": 1260,
+      "sent": 25261,
+      "outcomes": {
+        "complete": 25138,
+        "partial": 2,
+        "shed": 41,
+        "stale": 80
+      },
+      "goodput_qps": 1257,
+      "complete_in_deadline_qps": 1256.9,
+      "complete_in_deadline_frac": 0.9951308340920787,
+      "P50": 4.583504,
+      "P99": 90.398948,
+      "send_lag_p99_ms": 3.706844,
+      "client_cpu_max": 0.6820652173913043,
+      "sleep_lag_p99_ms": 3.927317,
+      "valid": true,
+      "partial_topk_kept": 0.9
+    },
+    {
+      "offered_qps": 1260,
+      "sent": 25298,
+      "outcomes": {
+        "complete": 24491,
+        "partial": 43,
+        "shed": 134,
+        "stale": 630
+      },
+      "goodput_qps": 1226.7,
+      "complete_in_deadline_qps": 1224.55,
+      "complete_in_deadline_frac": 0.9681002450786623,
+      "P50": 17.52033,
+      "P99": 140.819078,
+      "send_lag_p99_ms": 3.846858,
+      "client_cpu_max": 0.6958762886597938,
+      "sleep_lag_p99_ms": 3.055192,
+      "valid": true,
+      "partial_topk_kept": 0.7496124031007753
+    },
+    {
+      "offered_qps": 1260,
+      "sent": 25074,
+      "outcomes": {
+        "complete": 15,
+        "partial": 25059
+      },
+      "goodput_qps": 1253.7,
+      "complete_in_deadline_qps": 0.75,
+      "complete_in_deadline_frac": 0.0005982292414453219,
+      "P50": 3.532719,
+      "P99": 36.887817,
+      "send_lag_p99_ms": 2.93604,
+      "client_cpu_max": 0.6711229946524064,
+      "sleep_lag_p99_ms": 2.855626,
+      "valid": true,
+      "partial_topk_kept": 0.7542179187276636
+    }
+  ],
+  "phases": "20s@1260,20s@1260,20s@1260",
+  "seed": 2,
+  "time": "2026-12-20T08:35:29Z",
+  "url": "http://127.0.0.1:8080"
+}

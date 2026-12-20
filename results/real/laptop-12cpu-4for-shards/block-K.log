@@ -1,0 +1,27 @@
+# 2026-12-20T08:15:11Z block K on laptop-12cpu-4for-shards: 4 shards x 2 replicas, client CPUs 4-11, deadline 300ms
+# 12 CPUs, 13th Gen Intel(R) Core(TM) i7-1365U
+# articles: 220392 from data/articles.jsonl
+== kill-seed1 -seed 1 -index-dir data/real -phases 20s@280,20s@280,20s@280 -at 20s=kill $(cat data/real/searchd-1-0.pid) -at 40s=kill $(cat data/real/searchd-1-1.pid)
+at 20.01s ran "kill $(cat data/real/searchd-1-0.pid)": err=<nil> 
+at 40.01s ran "kill $(cat data/real/searchd-1-1.pid)": err=<nil> 
+ offered   sent  goodput complete%   part  stale   shed  error  p50ms   p99ms   pkept  sendlag   cpu  lag99 valid
+     280   5664    283.2    100.0%      0      0      0      0    2.4    53.8       -      1.3   17%    1.1 ok
+     280   5663    283.1    100.0%      0      0      0      0    2.2     7.0       -      1.2   10%    1.1 ok
+     280   5678    283.9      0.0%   5677      0      0      0    2.1     6.2   0.754      1.2   10%    1.1 ok
+capacity_qps 280
+== kill-seed2 -seed 2 -index-dir data/real -phases 20s@280,20s@280,20s@280 -at 20s=kill $(cat data/real/searchd-1-0.pid) -at 40s=kill $(cat data/real/searchd-1-1.pid)
+at 20.007s ran "kill $(cat data/real/searchd-1-0.pid)": err=<nil> 
+at 40.01s ran "kill $(cat data/real/searchd-1-1.pid)": err=<nil> 
+ offered   sent  goodput complete%   part  stale   shed  error  p50ms   p99ms   pkept  sendlag   cpu  lag99 valid
+     280   5641    282.1    100.0%      0      0      0      0    2.0     6.7       -      1.2    8%    1.1 ok
+     280   5628    281.4    100.0%      0      0      0      0    2.0     6.7       -      1.2    9%    1.1 ok
+     280   5545    277.2      0.1%   5541      0      0      0    1.8     5.6   0.755      1.2    7%    1.1 ok
+capacity_qps 280
+== kill-seed3 -seed 3 -index-dir data/real -phases 20s@280,20s@280,20s@280 -at 20s=kill $(cat data/real/searchd-1-0.pid) -at 40s=kill $(cat data/real/searchd-1-1.pid)
+at 20.012s ran "kill $(cat data/real/searchd-1-0.pid)": err=<nil> 
+at 40.008s ran "kill $(cat data/real/searchd-1-1.pid)": err=<nil> 
+ offered   sent  goodput complete%   part  stale   shed  error  p50ms   p99ms   pkept  sendlag   cpu  lag99 valid
+     280   5579    278.9    100.0%      0      0      0      0    2.3     7.9       -      1.2   11%    1.1 ok
+     280   5622    281.1    100.0%      0      0      0      0    2.2     7.1       -      1.2    8%    1.1 ok
+     280   5596    279.8      0.0%   5595      0      0      0    2.0     5.9   0.760      1.2    8%    1.1 ok
+capacity_qps 280

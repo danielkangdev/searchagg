@@ -1,0 +1,110 @@
+{
+  "capacity_frac": 0.99,
+  "capacity_qps": 1800,
+  "client_cpus": "8-11",
+  "deadline_ms": 300,
+  "empty_queries": false,
+  "events": "",
+  "label": "laptop-12cpu",
+  "per_phase": [
+    {
+      "offered_qps": 800,
+      "sent": 11870,
+      "outcomes": {
+        "complete": 11870
+      },
+      "goodput_qps": 791.3333333333334,
+      "complete_in_deadline_qps": 791.3333333333334,
+      "complete_in_deadline_frac": 1,
+      "P50": 2.746815,
+      "P99": 14.981052,
+      "send_lag_p99_ms": 1.576535,
+      "client_cpu_max": 0.4327956989247312,
+      "sleep_lag_p99_ms": 1.533462,
+      "valid": true,
+      "partial_topk_kept": -1
+    },
+    {
+      "offered_qps": 1000,
+      "sent": 14968,
+      "outcomes": {
+        "complete": 14877,
+        "shed": 23,
+        "stale": 68
+      },
+      "goodput_qps": 991.8,
+      "complete_in_deadline_qps": 991.8,
+      "complete_in_deadline_frac": 0.9939203634420096,
+      "P50": 3.96172,
+      "P99": 101.26114,
+      "send_lag_p99_ms": 3.949515,
+      "client_cpu_max": 0.6223958333333334,
+      "sleep_lag_p99_ms": 2.857824,
+      "valid": true,
+      "partial_topk_kept": -1
+    },
+    {
+      "offered_qps": 1200,
+      "sent": 18200,
+      "outcomes": {
+        "complete": 18128,
+        "shed": 9,
+        "stale": 63
+      },
+      "goodput_qps": 1208.5333333333333,
+      "complete_in_deadline_qps": 1208.5333333333333,
+      "complete_in_deadline_frac": 0.996043956043956,
+      "P50": 6.885781,
+      "P99": 106.98554,
+      "send_lag_p99_ms": 4.019437,
+      "client_cpu_max": 0.6816976127320955,
+      "sleep_lag_p99_ms": 3.984959,
+      "valid": true,
+      "partial_topk_kept": -1
+    },
+    {
+      "offered_qps": 1500,
+      "sent": 22430,
+      "outcomes": {
+        "complete": 21987,
+        "partial": 57,
+        "shed": 42,
+        "stale": 344
+      },
+      "goodput_qps": 1469.6,
+      "complete_in_deadline_qps": 1465.8,
+      "complete_in_deadline_frac": 0.9802496656263933,
+      "P50": 19.228668,
+      "P99": 148.562966,
+      "send_lag_p99_ms": 5.489056,
+      "client_cpu_max": 0.7421052631578947,
+      "sleep_lag_p99_ms": 4.309304,
+      "valid": true,
+      "partial_topk_kept": -1
+    },
+    {
+      "offered_qps": 1800,
+      "sent": 27006,
+      "outcomes": {
+        "complete": 26812,
+        "partial": 52,
+        "shed": 17,
+        "stale": 125
+      },
+      "goodput_qps": 1790.9333333333334,
+      "complete_in_deadline_qps": 1787.4666666666667,
+      "complete_in_deadline_frac": 0.9928164111678887,
+      "P50": 44.060306,
+      "P99": 132.001822,
+      "send_lag_p99_ms": 4.771405,
+      "client_cpu_max": 0.7694300518134715,
+      "sleep_lag_p99_ms": 3.975475,
+      "valid": true,
+      "partial_topk_kept": -1
+    }
+  ],
+  "phases": "15s@800,15s@1000,15s@1200,15s@1500,15s@1800",
+  "seed": 11,
+  "time": "2026-12-20T08:29:07Z",
+  "url": "http://127.0.0.1:8080"
+}

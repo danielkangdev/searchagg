@@ -1,0 +1,51 @@
+{
+  "capacity_frac": 0.99,
+  "capacity_qps": 720,
+  "client_cpus": "4-11",
+  "deadline_ms": 300,
+  "empty_queries": false,
+  "events": "",
+  "label": "laptop-12cpu-4for-shards",
+  "per_phase": [
+    {
+      "offered_qps": 400,
+      "sent": 12058,
+      "outcomes": {
+        "complete": 12058
+      },
+      "goodput_qps": 401.93333333333334,
+      "complete_in_deadline_qps": 401.93333333333334,
+      "complete_in_deadline_frac": 1,
+      "P50": 2.240775,
+      "P99": 9.046143,
+      "send_lag_p99_ms": 1.267485,
+      "client_cpu_max": 0.15374841168996187,
+      "sleep_lag_p99_ms": 1.144769,
+      "valid": true,
+      "partial_topk_kept": -1
+    },
+    {
+      "offered_qps": 720,
+      "sent": 21543,
+      "outcomes": {
+        "complete": 21540,
+        "shed": 2,
+        "stale": 1
+      },
+      "goodput_qps": 718,
+      "complete_in_deadline_qps": 718,
+      "complete_in_deadline_frac": 0.999860743629021,
+      "P50": 3.127896,
+      "P99": 37.000273,
+      "send_lag_p99_ms": 1.347846,
+      "client_cpu_max": 0.3265822784810127,
+      "sleep_lag_p99_ms": 1.177093,
+      "valid": true,
+      "partial_topk_kept": -1
+    }
+  ],
+  "phases": "30s@400,30s@720",
+  "seed": 2,
+  "time": "2026-12-20T08:45:34Z",
+  "url": "http://127.0.0.1:8080"
+}

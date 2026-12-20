@@ -11,12 +11,13 @@
 
 | 220,392 Wikipedia articles, one 12-CPU laptop | Result | Compared with |
 | --- | --- | --- |
-| Highest load with 99% complete answers in 300 ms | **1,800 queries/s** (median 45 ms; 6.7 ms at 1,200/s) | 3,000/s with empty queries |
-| Complete answers at twice the capacity | **66-70%** with admission control | 20-55% without |
-| Errors at twice the capacity | **at most 14** of 48,000 | 11,609-24,113 without |
-| Complete answers after one copy is killed | **98-100%** | 99.6-100% before |
+| Load with at least 99% complete answers in 300 ms, in each of four ramps | **1,200 queries/s** (median 2-7 ms, p99 9-107 ms) | 1,500 and 1,800/s passed in some ramps only |
+| Complete answers after one copy of a shard is killed, 840 queries/s | **99.9-100%** | 100% before |
+| The same at 1,260 queries/s | **93-97%** | 97-99.5% before |
+| Complete answers in an overload of 1,600 queries/s, half the CPUs | **62% and 86%** with admission control | 25% and 26% without |
+| Neither a fresh nor an older answer in that overload, of 48,000 | **5,163 and 979**, nearly all refused at once | 19,042 and 19,501, all errors |
 
-Nothing is simulated in these runs. Ranges are three seeds. The last three rows use half the CPUs for the shards (capacity 800 queries/s), so that the load generator keeps up. Conditions and what did not work are under [Real load test](#real-load-test).
+Nothing is simulated in these runs. Conditions, failed runs and what did not help are under [Real load test](#real-load-test).
 
 The index, the BM25 ranking, hedging, failover, partial answers and admission control are written from scratch with the Go standard library. How a query travels and what each file does: [docs/WALKTHROUGH.md](docs/WALKTHROUGH.md).
 
@@ -79,7 +80,7 @@ injected faults.
   afterwards from the shard indexes.
 
 Blocks: `E` the ceiling of the RPC path (empty queries), `C` the capacity
-ramp (seed 11), `O<seed>` twice the capacity without and with admission
+ramp (seed 11) without admission control, `CA` with it, `O<seed>` twice the capacity without and with admission
 control, `H<seed>` hedging off and on, `K` a replica and then its shard
 killed at 70% of the capacity, `KQ` the same with admission control on the
 largest replica delay instead of the median. Settings are tuned on seed 11
@@ -87,44 +88,68 @@ only; seeds 1-3 are for reporting.
 
 ### Results
 
-Compare numbers only within one set. Logs and JSON are in
-`results/real/laptop-12cpu/` (8 CPUs for the shards, 4 for the aggregator and
-load generator) and `results/real/laptop-12cpu-4for-shards/` (4 and 8).
-December 2026, Docker on Windows 11.
+Logs and JSON are in `results/real/`: `laptop-12cpu/` has 8 CPUs for the
+shards and 4 for the aggregator and load generator, `laptop-12cpu-4for-shards/`
+has 4 and 8. Compare numbers only within one set. December 2026, Docker on
+Windows 11, on a laptop that was also in normal use, so runs vary.
 
-**Capacity** is 1,800 queries/s with 8 shard CPUs (99.7% complete, p99 186 ms)
-and 800 with 4. One step of the 4-CPU ramp, 600 queries/s, reached only 94.3%
-while 800 reached 99.9%: the laptop is not a quiet machine.
+**Capacity**, 8 shard CPUs, admission control on as by default. Share of
+complete answers in four ramps with the same queries:
 
-**Overload**, 30 s at 1,600 queries/s, twice the capacity. Counts of about
-48,000 queries; "cached" is an older answer served instead of an error.
+| Queries/s | Ramp 1 | Ramp 2 | Ramp 3 | Ramp 4 |
+| ---: | ---: | ---: | ---: | ---: |
+| 1,200 | 99.7% | 99.6% | 100% | 100% |
+| 1,500 | 100% | 98.0% | 96.0% | 97.9% |
+| 1,800 | 91.9% | 99.3% | invalid | 96.8% |
+
+One ramp without admission control also held 1,200. With 4 shard CPUs, the
+one ramp with admission control held 800 and the one without it held 400.
+
+**Overload**, 4 shard CPUs, 30 s at 1,600 queries/s, about 48,000 queries.
+"Cached" is an older answer served instead of an error.
 
 | Seed | Admission control | Complete | Partial | Cached | Refused | Errors | Median |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| 1 | off | 20.2% | 13,221 | 1,028 | 0 | 24,113 | 284 ms |
-| 1 | on | 70.4% | 881 | 9,231 | 4,133 | 0 | 103 ms |
-| 2 | off | 28.3% | 16,952 | 1,022 | 0 | 16,451 | 285 ms |
-| 2 | on | 65.8% | 782 | 10,851 | 4,815 | 11 | 106 ms |
-| 3 | off | 54.9% | 9,342 | 694 | 0 | 11,609 | 131 ms |
-| 3 | on | 69.1% | 754 | 9,907 | 4,174 | 14 | 106 ms |
+| 1 | off (invalid run) | 22.1% | 10,610 | 1,037 | 0 | 25,774 | 259 ms |
+| 1 | on | 61.7% | 1,242 | 11,998 | 5,110 | 53 | 120 ms |
+| 2 | off | 25.8% | 15,121 | 1,020 | 0 | 19,501 | 281 ms |
+| 2 | on | 86.0% | 598 | 5,158 | 974 | 5 | 54 ms |
+| 3 | off | 24.9% | 15,980 | 997 | 0 | 19,042 | 284 ms |
+| 3 | on | not run | | | | | |
 
-**Killed processes**, at 70% of the capacity. With one copy of a shard dead,
-100%, 99.5% and 98.0% of answers were complete. With both dead, the answers
-were partial and kept 76% of the true top ten on average.
+At 800 queries/s, where the cluster nearly keeps up, admission control made
+little difference: 99.9%, 99.7% and 98.7% complete with it, 98.1%, 98.4% and
+99.9% without.
 
-**Hedging showed no consistent benefit.** At 90% of the capacity it moved p99
-from 154 to 20 ms, from 111 to 81 ms and from 76 to 146 ms on the three seeds.
-The large gain in the simulated experiments below came from injected slow
-replicas, which these runs do not have.
+**Killed processes**, 8 shard CPUs. The survivor has to take the load of both
+copies, so the spare capacity decides the outcome:
 
-**Runs that do not count.** With 8 CPUs for the shards, the load generator
-could not keep its schedule at 3,600 queries/s, so the overload runs of that
-set are marked invalid. That is why the second set exists. `KQ` was not run.
+| Queries/s | Seed | Both copies | One copy | None |
+| ---: | --- | ---: | ---: | ---: |
+| 840 | 1 | 100% | 100% | partial |
+| 840 | 2 | 100% | 99.9% | partial |
+| 840 | 3 | 100% | 100% | partial |
+| 1,260 | 1 | 96.8% | 93.4% | partial |
+| 1,260 | 2 | 99.5% | 96.8% | partial |
+| 1,260 | 3 | 98.0% | 94.0% | partial |
 
-**Ranking.** A title match adds to the score. Its weight was chosen on half of
-Wikipedia's redirects ("JFK" should lead to John F. Kennedy). On 5,000 from
-the other half, the right article came first 48.2% of the time, against 44.0%
-without it (`cmd/evalsearch`). There is no notion of popularity: "albert
+With both copies dead, the partial answers kept 75-76% of the true top ten.
+
+**Hedging did not help here.** At the higher rate of each hedging run (360 or
+720 queries/s, 4 shard CPUs) p99 was higher with hedging in all five pairs:
+13 to 75, 7 to 8, 7 to 20, 38 to 57 and 37 to 63 ms. At the lower rates it
+went either way. The large gain in the simulated experiments below came from
+injected slow replicas, which these runs do not have.
+
+**Runs that do not count.** A phase is marked `INVALID` in the logs when the
+load generator fell behind its own schedule. The last overload set was stopped
+early, which is why seed 3 has no run with admission control and the third
+hedging pair at 720 queries/s is missing. `KQ` was not run.
+
+**Ranking.** A title match adds to the score. Its weight, 1.0, was chosen on
+half of Wikipedia's redirects ("JFK" should lead to John F. Kennedy), where
+0.5 did equally well. On 5,000 from the other half, the right article came
+first 48.4% of the time, against 44.2% without it (`cmd/evalsearch`). There is no notion of popularity: "albert
 einstein" ranks a square named after him above the man.
 
 ## Layout
