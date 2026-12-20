@@ -1,0 +1,23 @@
+== -seed 3 -uniform -shards 16 -workers 2 -max-missing 1 -outage-rate 0 -median 120ms -deadline 1s -phases 6s@22,10s@90,10s@22 -max-concurrency 18 -exp baseline,combined,admit,nofailover,protect -tag overload
+[overload] trace: 1266 requests, 0 outage events, seed 3, 12 CPUs
+baseline           p99   993 (no-outage p95   992 p99   993) | err 71.96% shed 0.00% part 0.00% stale 0.00% | rpc/q 16.0 extra 0.00% | cpu mean 3% max 5% (machine max 6%) lag p99 1.4ms
+      0-  6s offered   20 goodput   19/s (partial    0, shed    0) | ok p50  315 p95  548 p99  600 | hedges 0.0% | settle 0s | cpu max 2% lag p99 1.4ms send lag p99 1.5ms
+      6- 16s offered   92 goodput    3/s (partial    0, shed    0) | ok p50  745 p95  922 p99  982 | hedges 0.0% | settle -1s | cpu max 6% lag p99 1.5ms send lag p99 1.5ms
+     16- 26s offered   23 goodput   21/s (partial    0, shed    0) | ok p50  426 p95  879 p99  952 | hedges 0.0% | settle 5s | cpu max 4% lag p99 1.3ms send lag p99 1.3ms
+combined           p99   993 (no-outage p95   992 p99   993) | err 70.30% shed 0.00% part 1.18% stale 0.00% | rpc/q 16.2 extra 0.99% | cpu mean 3% max 5% (machine max 7%) lag p99 1.3ms
+      0-  6s offered   20 goodput   20/s (partial    0, shed    0) | ok p50  321 p95  473 p99  554 | hedges 4.1% | settle 0s | cpu max 2% lag p99 1.4ms send lag p99 2.0ms
+      6- 16s offered   92 goodput    4/s (partial    0, shed    0) | ok p50  779 p95  992 p99  992 | hedges 0.4% | settle -1s | cpu max 7% lag p99 1.4ms send lag p99 1.4ms
+     16- 26s offered   23 goodput   22/s (partial    1, shed    0) | ok p50  450 p95  973 p99  992 | hedges 0.0% | settle 1s | cpu max 5% lag p99 1.3ms send lag p99 1.3ms
+admit              p99   992 (no-outage p95   991 p99   992) | err 3.87% shed 41.39% part 2.21% stale 0.00% | rpc/q 9.5 extra 1.59% | cpu mean 2% max 4% (machine max 5%) lag p99 1.3ms
+      0-  6s offered   20 goodput   20/s (partial    0, shed    0) | ok p50  326 p95  475 p99  556 | hedges 4.1% | settle 0s | cpu max 4% lag p99 1.4ms send lag p99 1.5ms
+      6- 16s offered   92 goodput   34/s (partial    2, shed   52) | ok p50  768 p95  991 p99  992 | hedges 0.9% | settle -1s | cpu max 5% lag p99 1.3ms send lag p99 1.3ms
+     16- 26s offered   23 goodput   23/s (partial    0, shed    0) | ok p50  414 p95  769 p99  991 | hedges 0.4% | settle 0s | cpu max 2% lag p99 1.3ms send lag p99 1.3ms
+nofailover         p99   993 (no-outage p95   992 p99   993) | err 70.38% shed 0.00% part 1.26% stale 0.00% | rpc/q 16.1 extra 0.78% | cpu mean 3% max 5% (machine max 6%) lag p99 1.3ms
+      0-  6s offered   20 goodput   20/s (partial    0, shed    0) | ok p50  321 p95  518 p99  561 | hedges 4.2% | settle 0s | cpu max 2% lag p99 1.3ms send lag p99 1.2ms
+      6- 16s offered   92 goodput    4/s (partial    0, shed    0) | ok p50  815 p95  991 p99  993 | hedges 0.5% | settle -1s | cpu max 6% lag p99 1.3ms send lag p99 1.4ms
+     16- 26s offered   23 goodput   22/s (partial    1, shed    0) | ok p50  453 p95  983 p99  992 | hedges 0.0% | settle 1s | cpu max 3% lag p99 1.3ms send lag p99 1.4ms
+protect            p99   992 (no-outage p95   992 p99   992) | err 4.11% shed 40.92% part 4.74% stale 0.00% | rpc/q 9.6 extra 1.65% | cpu mean 2% max 4% (machine max 5%) lag p99 1.3ms
+      0-  6s offered   20 goodput   20/s (partial    0, shed    0) | ok p50  325 p95  476 p99  580 | hedges 4.1% | settle 0s | cpu max 3% lag p99 1.3ms send lag p99 1.3ms
+      6- 16s offered   92 goodput   35/s (partial    6, shed   52) | ok p50  797 p95  992 p99  992 | hedges 1.1% | settle -1s | cpu max 5% lag p99 1.3ms send lag p99 1.3ms
+     16- 26s offered   23 goodput   23/s (partial    0, shed    0) | ok p50  412 p95  854 p99  992 | hedges 0.5% | settle 0s | cpu max 3% lag p99 1.3ms send lag p99 1.3ms
+BLOCK O2 DONE

@@ -28,6 +28,12 @@ injected faults. Per seed, the combined setup failed at most 0.02% of requests;
 its p95 was 63, 146 and 66 ms. The gain is smaller at p99 (391 to 308 ms), and
 1.5-3% of its answers were partial or stale instead of complete.
 
+The current code on a 12-CPU laptop (`results/laptop/nominal-seed*.json`,
+December 2026) gives the same picture: failures fall from 6.49-6.94% to 0%,
+p95 from about 350 ms to 75, 80 and 151 ms, p99 from 392 to 304-342 ms. The
+chart shows the earlier runs. Seed 1 was run twice: in the first run the
+laptop stalled for 0.8 s and the host-health rule below discards it.
+
 ## Layout
 
 - hedge/     per-shard state machine: hedge + failover, instance and per-shard
@@ -132,9 +138,34 @@ the error rate alone flatters admission control: judge it by goodput and by
 the share of queries with no answer (errors plus shed), which
 `sim/overload_table.py` prints per run and per phase.
 
-Results for seeds 1-3 come from `results/overload.sh` on the 12-CPU laptop
-and will be added under `results/laptop/` with their table
-(`python3 sim/overload_table.py results/laptop overload`).
+**Results** (seeds 1-3, 12-CPU laptop, December 2026; median [range]). The
+middle phase offers 90 queries/s, about twice the capacity, for 10 s:
+
+| setup | answered in time, queries/s | no answer (errors + shed) | p50 of answers, ms |
+| --- | --- | --- | --- |
+| no strategies (`baseline`) | 3 [2-3] | 97.0% [96.7-97.3] | 745 |
+| hedging, coalescing, partial results (`combined`) | 4 [4-4] | 96.0% [96.0-96.2] | 779 |
+| `combined` + no failover on 503 (`nofailover`) | 3 [3-4] | 96.2% [96.0-96.4] | 787 |
+| `combined` + admission control (`admit`) | **33** [32-34] | **62.9%** [62.4-65.7] | 665 |
+| both (`protect`) | 34 [30-35] | 63.6% [62.1-66.3] | 675 |
+
+- Admission control turns a collapse into partial service: it refuses about
+  52 queries/s so that 33 of the 44 the cluster can serve finish in time. At
+  twice the capacity at least half the queries must go unanswered.
+- It is the whole effect. Skipping failover after a 503 adds nothing here.
+- The tail of admitted queries stays at the deadline (p99 about 990 ms).
+- Over the whole 26 s trace, queries without an answer fall from 69.8% to
+  45.6%. The error rate falls from 69.8% to 3.9%, but mostly because errors
+  became refusals.
+- At a steady 22 queries/s without faults, protection shed nothing and p50
+  and p99 did not change (354 and 665 ms, against 355 and 661 ms).
+- Window mean instead of minimum: 30 queries/s [29-31] answered in time, but
+  faster (p50 498 ms).
+- Queue limit 8 instead of 18: 3 to 32 queries/s. Queue limit 4: 1 to 4, so
+  protection does not rescue a queue that is too short.
+
+Tables: `python3 sim/overload_table.py results/laptop overload` (also
+`nofault`, `overload-mean`, `overload-cap4`, `overload-cap8`).
 
 ## Hedge delay bias
 
@@ -155,6 +186,22 @@ measures latency from the scheduled arrival, and the hedge breaker also
 records primaries that ran into the deadline or were cancelled by their
 hedge (as lower bounds), so that it can open when no primary succeeds. The runs comparing 5% and 7.5% budgets with `-km` are in
 `results/overload.sh` (blocks K1, K2, KO).
+
+Results with the original shard model and its faults, seeds 1, 2 and 3 on the
+laptop:
+
+| hedge budget | `-km` | p99, ms | extra requests | complete answers |
+| --- | --- | --- | --- | --- |
+| 5% | off | 300 / 326 / 310 | 5.0 / 5.0 / 5.0% | 98.0 / 97.9 / 97.8% |
+| 5% | on | **62 / 65 / 61** | 4.9 / 4.9 / 4.9% | 100.0 / 99.9 / 100.0% |
+| 7.5% | off | 58 / 59 / 59 | 6.1 / 6.1 / 6.0% | 100.0 / 99.9 / 100.0% |
+| 7.5% | on | 60 / 61 / 60 | 5.0 / 4.9 / 4.9% | 100.0 / 99.9 / 100.0% |
+
+Without the correction the hedge demand (about 6%) exceeds a 5% budget, so
+hedges are refused when they are needed and the tail is lost. With it the
+demand fits. A 7.5% budget also solves this, without `-km`, for about a quarter
+more extra requests; the correction then gains no latency. Under overload
+with protection the two budgets did not differ.
 
 ## Run
 

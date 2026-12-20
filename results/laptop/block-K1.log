@@ -1,0 +1,25 @@
+== -seed 1 -dur 40s -burst-at 15s -burst-len 10s -exp combined -budget 0.05 -tag k-budget-0.05
+[k-budget-0.05] trace: 2903 requests, 8 outage events, seed 1, 12 CPUs
+combined           p99   300 (no-outage p95    61 p99   279) | err 0.03% shed 0.00% part 0.45% stale 1.55% | rpc/q 54.3 extra 4.97% | cpu mean 12% max 29% (machine max 29%) lag p99 1.5ms
+== -seed 1 -dur 40s -burst-at 15s -burst-len 10s -exp combined -budget 0.05 -km -tag k-budget-0.05-km
+[k-budget-0.05-km] trace: 2903 requests, 8 outage events, seed 1, 12 CPUs
+combined           p99    62 (no-outage p95    52 p99    61) | err 0.00% shed 0.00% part 0.00% stale 0.00% | rpc/q 54.7 extra 4.95% | cpu mean 14% max 18% (machine max 20%) lag p99 1.4ms
+== -seed 1 -dur 40s -burst-at 15s -burst-len 10s -exp combined -budget 0.075 -tag k-budget-0.075
+[k-budget-0.075] trace: 2903 requests, 8 outage events, seed 1, 12 CPUs
+combined           p99    58 (no-outage p95    50 p99    57) | err 0.00% shed 0.00% part 0.03% stale 0.00% | rpc/q 55.5 extra 6.11% | cpu mean 8% max 13% (machine max 15%) lag p99 1.4ms
+== -seed 1 -dur 40s -burst-at 15s -burst-len 10s -exp combined -budget 0.075 -km -tag k-budget-0.075-km
+[k-budget-0.075-km] trace: 2903 requests, 8 outage events, seed 1, 12 CPUs
+combined           p99    60 (no-outage p95    52 p99    59) | err 0.00% shed 0.00% part 0.00% stale 0.00% | rpc/q 54.8 extra 4.98% | cpu mean 9% max 21% (machine max 23%) lag p99 1.4ms
+== -seed 2 -dur 40s -burst-at 15s -burst-len 10s -exp combined -budget 0.05 -tag k-budget-0.05
+[k-budget-0.05] trace: 2832 requests, 10 outage events, seed 2, 12 CPUs
+combined           p99   326 (no-outage p95    63 p99   278) | err 0.00% shed 0.00% part 0.64% stale 1.45% | rpc/q 54.0 extra 5.02% | cpu mean 8% max 15% (machine max 16%) lag p99 1.4ms
+== -seed 2 -dur 40s -burst-at 15s -burst-len 10s -exp combined -budget 0.05 -km -tag k-budget-0.05-km
+[k-budget-0.05-km] trace: 2832 requests, 10 outage events, seed 2, 12 CPUs
+combined           p99    65 (no-outage p95    52 p99    63) | err 0.00% shed 0.00% part 0.04% stale 0.11% | rpc/q 54.5 extra 4.94% | cpu mean 6% max 9% (machine max 10%) lag p99 1.5ms
+== -seed 2 -dur 40s -burst-at 15s -burst-len 10s -exp combined -budget 0.075 -tag k-budget-0.075
+[k-budget-0.075] trace: 2832 requests, 10 outage events, seed 2, 12 CPUs
+combined           p99    59 (no-outage p95    50 p99    58) | err 0.00% shed 0.00% part 0.07% stale 0.04% | rpc/q 55.3 extra 6.13% | cpu mean 6% max 8% (machine max 11%) lag p99 1.4ms
+== -seed 2 -dur 40s -burst-at 15s -burst-len 10s -exp combined -budget 0.075 -km -tag k-budget-0.075-km
+[k-budget-0.075-km] trace: 2832 requests, 10 outage events, seed 2, 12 CPUs
+combined           p99    61 (no-outage p95    51 p99    60) | err 0.00% shed 0.00% part 0.04% stale 0.07% | rpc/q 54.6 extra 4.93% | cpu mean 6% max 8% (machine max 10%) lag p99 1.5ms
+BLOCK K1 DONE
