@@ -5,10 +5,6 @@
 [![CI](https://github.com/danielkangdev/searchagg/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/danielkangdev/searchagg/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-![The search demo: a healthy query; one slow copy, whose shard is asked again; one stopped copy, replaced by the other; a whole shard stopped, with the missing results named; and the repaired cluster](docs/img/break-it.gif)
-
-*The whole cluster compiled to WebAssembly. Break it yourself: [danielkangdev.github.io](https://danielkangdev.github.io/#search).*
-
 | 220,392 Wikipedia articles, one 12-CPU laptop | Result | Compared with |
 | --- | --- | --- |
 | Load with at least 99% complete answers in 300 ms, in each of four ramps | **1,200 queries/s** (median 2-7 ms, p99 9-107 ms) | 1,500 and 1,800/s passed in some ramps only |
@@ -163,7 +159,6 @@ einstein" ranks a square named after him above the man.
 - cmd/searchagg the aggregator, with /search, /metrics and the search page
 - cmd/realload  open-loop load generator for the real cluster
 - cmd/evalsearch ranking quality on redirects, and how the title weight was chosen
-- cmd/browser   the whole cluster compiled to WebAssembly, to run inside a web page
 - scripts/   fetch-wiki.sh, local-cluster.sh, kill-demo.sh, real-load.sh
 - hedge/     per-shard state machine: hedge + failover, instance and per-shard
              budgets, CAS-reserved replica slots, server load signal,
