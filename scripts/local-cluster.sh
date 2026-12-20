@@ -31,6 +31,7 @@ fi
 "$BIN/indexer" -in "$ARTICLES" -out "$WORK" -shards "$SHARDS"
 
 PIDS=()
+PORTS=()
 cleanup() { kill "${PIDS[@]}" 2>/dev/null || true; wait 2>/dev/null || true; }
 trap cleanup EXIT INT TERM
 
@@ -42,24 +43,30 @@ for ((s = 0; s < SHARDS; s++)); do
 		"$BIN/searchd" -index "$WORK/shard-$s.idx" -shard "$s" -replica "$r" \
 			-addr "127.0.0.1:$port" >"$WORK/logs/searchd-$s-$r.log" 2>&1 &
 		PIDS+=($!)
+		PORTS+=("$port")
 		echo "$!" >"$WORK/searchd-$s-$r.pid"
 		reps+="${reps:+,}127.0.0.1:$port"
 	done
 	spec+="${spec:+;}$reps"
 done
+url="http://127.0.0.1:$AGG_PORT"
+# Every replica must answer by itself before the aggregator starts: through
+# the aggregator, a missing replica is hidden by its partner.
+wait_for() { # pid url: until it answers
+	for _ in $(seq 1 600); do
+		kill -0 "$1" 2>/dev/null || break
+		curl -fs "$2" >/dev/null 2>&1 && return 0
+		sleep 0.1
+	done
+	echo "$2 did not come up; see $WORK/logs" >&2
+	exit 1
+}
+for i in "${!PIDS[@]}"; do
+	wait_for "${PIDS[$i]}" "http://127.0.0.1:${PORTS[$i]}/s?q=water&k=1"
+done
 "$BIN/searchagg" -addr "127.0.0.1:$AGG_PORT" -shards "$spec" >"$WORK/logs/searchagg.log" 2>&1 &
 PIDS+=($!)
-
-url="http://127.0.0.1:$AGG_PORT"
-for _ in $(seq 1 100); do
-	curl -fs "$url/metrics" >/dev/null 2>&1 && break
-	sleep 0.1
-done
-# Replicas load their index before listening; wait until a query is complete.
-for _ in $(seq 1 300); do
-	curl -fs "$url/search?q=water" 2>/dev/null | grep -q '"complete":true' && break
-	sleep 0.2
-done
+wait_for "$!" "$url/search?q=water"
 echo "smoke test: $url/search?q=search+engine"
 curl -fsS "$url/search?q=search+engine" | head -c 600
 echo

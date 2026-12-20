@@ -6,8 +6,10 @@
 #
 #   scripts/real-load.sh BLOCK      BLOCK = E C O1 O2 O3 H1 H2 H3 K KQ
 #
-#   E   ceiling of the RPC path: empty queries, no search work (about 2 min)
-#   C   capacity: a ramp of real queries, seed 11 (about 3 min)
+#   E   ceiling of the RPC path: empty queries, no search work, without
+#       coalescing (they are all the same query) (about 2 min)
+#   C   capacity: a ramp of real queries, seed 11, without admission control,
+#       which would shed before the deadline is at risk (about 3 min)
 #   O<seed>  overload at twice the capacity, without and with admission
 #       control (about 2.5 min)
 #   H<seed>  hedging off and on at half and 90% of the capacity (about 2 min)
@@ -49,7 +51,16 @@ H_STEP=${H_STEP:-30s}           # hedging: half and 90% of the capacity
 RAMP=${RAMP:-25,50,100,200,300,400,600,800,1200}
 EMPTY_RAMP=${EMPTY_RAMP:-200,500,1000,1500,2000,3000}
 AGG_FLAGS=${AGG_FLAGS:-}       # extra searchagg flags, e.g. "-admit-target 5ms"
-WORK=${WORK:-data/real}
+ARTICLES=data/articles.jsonl
+QUERIES=data/queries.tsv
+if [ -s "$ARTICLES" ] && [ -s "$QUERIES" ]; then
+	WORK=${WORK:-data/real}
+else # own directory, so that the two indexes cannot be mixed up
+	echo "no $ARTICLES or $QUERIES (scripts/fetch-wiki.sh): using the 36-article fixture, a check run only"
+	WORK=${WORK:-data}/fixture
+	ARTICLES="$WORK/fixture.jsonl"
+	QUERIES="$WORK/fixture-queries.tsv"
+fi
 BIN="$WORK/bin"
 PORT=${PORT:-8080}
 URL="http://127.0.0.1:$PORT"
@@ -65,21 +76,18 @@ for c in wikiload indexer searchd searchagg realload; do
 	go build -o "$BIN/$c" "./cmd/$c" # always: a stale binary would run old code
 done
 
-ARTICLES=data/articles.jsonl
-QUERIES=data/queries.tsv
-if [ ! -s "$ARTICLES" ] || [ ! -s "$QUERIES" ]; then
-	echo "no $ARTICLES or $QUERIES (scripts/fetch-wiki.sh): using the 36-article fixture, a check run only"
-	ARTICLES="$WORK/fixture.jsonl"
-	QUERIES="$WORK/fixture-queries.tsv"
-	[ -s "$QUERIES" ] || "$BIN/wikiload" -in wiki/testdata/fixture.xml -out "$ARTICLES" -queries "$QUERIES" -min-chars 0 >/dev/null
+if [ ! -s "$ARTICLES" ]; then
+	"$BIN/wikiload" -in wiki/testdata/fixture.xml -out "$ARTICLES" -queries "$QUERIES" -min-chars 0 >/dev/null
 fi
 if [ ! -s "$WORK/shard-0.idx" ] || [ "$ARTICLES" -nt "$WORK/shard-0.idx" ] ||
+	[ search/search.go -nt "$WORK/shard-0.idx" ] ||
 	[ "$(ls "$WORK"/shard-*.idx | wc -l)" -ne "$SHARDS" ]; then
 	rm -f "$WORK"/shard-*.idx
 	"$BIN/indexer" -in "$ARTICLES" -out "$WORK" -shards "$SHARDS"
 fi
 
 PIDS=()
+PORTS=()
 start_cluster() { # extra searchagg flags...
 	local spec="" i=0 cpus
 	IFS=, read -ra cpus <<<"$SHARD_CPUS"
@@ -90,17 +98,29 @@ start_cluster() { # extra searchagg flags...
 			GOMAXPROCS=1 pin "${cpus[$((i % ${#cpus[@]}))]}" "$BIN/searchd" -index "$WORK/shard-$s.idx" -shard "$s" -replica "$r" \
 				-workers 1 -addr "127.0.0.1:$port" >"$WORK/logs/searchd-$s-$r.log" 2>&1 &
 			PIDS+=($!)
+			PORTS+=("$port")
 			echo "$!" >"$WORK/searchd-$s-$r.pid"
 			reps+="${reps:+,}127.0.0.1:$port"
 			i=$((i + 1))
 		done
 		spec+="${spec:+;}$reps"
 	done
+	# Every replica must answer by itself before the aggregator starts: through
+	# the aggregator, a missing replica is hidden by its partner.
+	for i in "${!PIDS[@]}"; do
+		for _ in $(seq 1 600); do
+			kill -0 "${PIDS[$i]}" 2>/dev/null || { echo "a replica exited; see $WORK/logs" >&2; return 1; }
+			curl -fs "http://127.0.0.1:${PORTS[$i]}/s?q=water&k=1" >/dev/null 2>&1 && continue 2
+			sleep 0.1
+		done
+		echo "the replica on port ${PORTS[$i]} did not come up; see $WORK/logs" >&2
+		return 1
+	done
 	# shellcheck disable=SC2086
 	pin "$CLIENT_CPUS" "$BIN/searchagg" -addr "127.0.0.1:$PORT" -shards "$spec" -deadline "$DEADLINE" \
 		$AGG_FLAGS "$@" >"$WORK/logs/searchagg.log" 2>&1 &
 	PIDS+=($!)
-	for _ in $(seq 1 600); do # replicas load their index before listening
+	for _ in $(seq 1 100); do
 		curl -fs "$URL/search?q=water" 2>/dev/null | grep -q '"complete":true' && return 0
 		sleep 0.2
 	done
@@ -111,6 +131,7 @@ stop_cluster() {
 	kill "${PIDS[@]}" 2>/dev/null || true
 	wait "${PIDS[@]}" 2>/dev/null || true
 	PIDS=()
+	PORTS=()
 }
 trap stop_cluster EXIT INT TERM
 
@@ -140,11 +161,11 @@ need_cap() {
 
 case $BLOCK in
 E)
-	start_cluster
+	start_cluster -coalesce=false -admit=false
 	load empty-seed11 -empty -seed 11 -phases "$(phases "$EMPTY_RAMP")"
 	;;
 C)
-	start_cluster
+	start_cluster -admit=false
 	load capacity-seed11 -seed 11 -phases "$(phases "$RAMP")"
 	;;
 O*)

@@ -1,8 +1,11 @@
 package main
 
 import (
+	"io"
 	"math"
 	"math/rand"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -131,5 +134,39 @@ func TestKept(t *testing.T) {
 	}
 	if k := kept(nil, nil); k != 1 {
 		t.Fatalf("no matches: kept %v, want 1", k)
+	}
+}
+
+// Only partial answers count for the share kept, and a phase without any
+// lateness observation is not valid.
+func TestPhaseStatsKeptAndValidity(t *testing.T) {
+	shards := search.BuildShards([]search.Doc{{ID: 1, Title: "moon", Text: "moon"}, {ID: 2, Title: "moon", Text: "moon moon"}}, 1)
+	c := config{Phases: []phase{{time.Second, 2}, {time.Second, 1}}, Deadline: time.Second, MaxLag: 10, K: 10}
+	outs := []outcome{{Q: "moon", Kind: "complete"}, {Q: "moon", Kind: "partial", IDs: []uint64{1}}, {At: time.Second, Q: "moon", Kind: "complete"}}
+	ps := phaseStats(c, outs, nil, []lagObs{{At: time.Millisecond, Lag: 1}}, shards)
+	if ps[0].Kept != 0.5 || ps[1].Kept != -1 {
+		t.Fatalf("kept %v and %v, want 0.5 and -1", ps[0].Kept, ps[1].Kept)
+	}
+	if !ps[0].Valid || ps[1].Valid {
+		t.Fatalf("valid %v and %v, want true and false", ps[0].Valid, ps[1].Valid)
+	}
+}
+
+// A kill that fails, or never runs, fails the experiment.
+func TestFailedEventIsAnError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		io.WriteString(w, `{"complete":true}`)
+	}))
+	defer srv.Close()
+	try := func(cmd string, at time.Duration) error {
+		c := config{URL: srv.URL, Phases: []phase{{200 * time.Millisecond, 50}}, Deadline: time.Second, Events: events{{at, cmd}}}
+		_, _, _, err := run(c, []string{"x"}, io.Discard)
+		return err
+	}
+	if try("exit 1", 0) == nil || try("true", time.Minute) == nil {
+		t.Error("a failed or skipped event passed")
+	}
+	if err := try("true", 0); err != nil {
+		t.Error(err)
 	}
 }

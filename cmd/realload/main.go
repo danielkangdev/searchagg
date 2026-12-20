@@ -16,28 +16,30 @@
 //
 // Validity: under real load a busy CPU is what is being measured, so the
 // CPU rule of the simulated runs does not apply. A phase is valid when the
-// load generator keeps its schedule: p99 lateness of sends and of a 5 ms
-// sleep both at most 10 ms. The CPU of -client-cpus (load generator and
+// load generator keeps its schedule: p99 lateness of sends (until the request
+// is written to its connection) and of a 5 ms sleep both at most 10 ms. The CPU of -client-cpus (load generator and
 // aggregator) is reported, not used.
 //
 // Capacity: the highest offered rate of a valid phase in which at least 99%
 // of the queries were answered complete within the deadline.
 //
 // With -index-dir, the true top k of each partial answer is computed from
-// the shard index files afterwards, and the share of it that the answer
-// kept is reported (a complete answer keeps all of it: the sharded index
-// ranks exactly as a single one).
+// the shard index files afterwards, and the mean share of it that the partial
+// answers kept is reported. Complete answers are left out: they keep all of
+// it, because the sharded index ranks exactly as a single one.
 package main
 
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"math"
 	"math/rand"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"os"
 	"os/exec"
@@ -46,6 +48,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"searchagg/search"
@@ -247,7 +250,12 @@ func pct(xs []float64, p float64) float64 {
 type sample struct {
 	At   time.Duration
 	Busy float64 // fraction of the client CPUs busy in the second before At
-	Lag  []float64
+}
+
+// lagObs is how late one 5 ms sleep ended, in ms.
+type lagObs struct {
+	At  time.Duration
+	Lag float64
 }
 
 // PhaseStats is one row of the report.
@@ -263,9 +271,9 @@ type PhaseStats struct {
 	CPUMax       float64        `json:"client_cpu_max"`
 	LagP99       float64        `json:"sleep_lag_p99_ms"`
 	Valid        bool           `json:"valid"` // the generator kept its schedule
-	// Kept is the mean share of the true top k in the answered queries
-	// (complete and partial); -1 when not computed (no -index-dir).
-	Kept float64 `json:"topk_kept"`
+	// Kept is the mean share of the true top k in the partial answers; -1
+	// when there are none or it is not computed (no -index-dir).
+	Kept float64 `json:"partial_topk_kept"`
 }
 
 type event struct {
@@ -306,15 +314,23 @@ type config struct {
 	K        int
 }
 
-func run(c config, qs []string, logw io.Writer) ([]outcome, []sample, error) {
+func run(c config, qs []string, logw io.Writer) ([]outcome, []sample, []lagObs, error) {
 	rng := rand.New(rand.NewSource(c.Seed))
 	arr := schedule(c.Phases, qs, rng)
 	client := &http.Client{
 		Timeout:   c.Deadline + 2*time.Second,
 		Transport: &http.Transport{MaxIdleConnsPerHost: 1024, DisableCompression: true},
 	}
-	get := func(q string) (int, []byte, error) {
-		resp, err := client.Get(c.URL + "/search?q=" + url.QueryEscape(q))
+	get := func(q string, wrote func()) (int, []byte, error) {
+		req, err := http.NewRequest(http.MethodGet, c.URL+"/search?q="+url.QueryEscape(q), nil)
+		if err != nil {
+			return 0, nil, err
+		}
+		if wrote != nil {
+			req = req.WithContext(httptrace.WithClientTrace(req.Context(),
+				&httptrace.ClientTrace{WroteRequest: func(httptrace.WroteRequestInfo) { wrote() }}))
+		}
+		resp, err := client.Do(req)
 		if err != nil {
 			return 0, nil, err
 		}
@@ -325,7 +341,7 @@ func run(c config, qs []string, logw io.Writer) ([]outcome, []sample, error) {
 	// Warm-up at a light closed-loop load: connections, page cache, JIT-free
 	// but cold indexes. Not measured.
 	for end := time.Now().Add(c.Warmup); time.Now().Before(end); {
-		get(qs[rng.Intn(len(qs))])
+		get(qs[rng.Intn(len(qs))], nil)
 	}
 	if _, tot := cpuTimes(c.CPUs); tot == 0 {
 		fmt.Fprintln(logw, "warning: no CPU times in /proc/stat; client CPU reads as 0")
@@ -335,7 +351,8 @@ func run(c config, qs []string, logw io.Writer) ([]outcome, []sample, error) {
 	stop := make(chan struct{})
 	var mu sync.Mutex
 	var samples []sample
-	var lags []float64
+	var lags []lagObs
+	var evErrs []error
 	var bg sync.WaitGroup
 	bg.Add(2)
 	go func() { // CPU of the client CPUs, once a second
@@ -351,11 +368,10 @@ func run(c config, qs []string, logw io.Writer) ([]outcome, []sample, error) {
 			}
 			b1, t1 := cpuTimes(c.CPUs)
 			mu.Lock()
-			s := sample{At: time.Since(t0), Lag: lags}
+			s := sample{At: time.Since(t0)}
 			if t1 > t0c {
 				s.Busy = (b1 - b0) / (t1 - t0c)
 			}
-			lags = nil
 			samples = append(samples, s)
 			mu.Unlock()
 			b0, t0c = b1, t1
@@ -373,7 +389,7 @@ func run(c config, qs []string, logw io.Writer) ([]outcome, []sample, error) {
 			time.Sleep(5 * time.Millisecond)
 			l := float64(time.Since(s0)-5*time.Millisecond) / 1e6
 			mu.Lock()
-			lags = append(lags, l)
+			lags = append(lags, lagObs{time.Since(t0), l})
 			mu.Unlock()
 		}
 	}()
@@ -383,11 +399,19 @@ func run(c config, qs []string, logw io.Writer) ([]outcome, []sample, error) {
 			defer bg.Done()
 			select {
 			case <-stop:
+				mu.Lock()
+				evErrs = append(evErrs, fmt.Errorf("event %q at %v did not run: the load ended first", e.Cmd, e.At))
+				mu.Unlock()
 				return
 			case <-time.After(e.At - time.Since(t0)):
 			}
 			out, err := exec.Command("sh", "-c", e.Cmd).CombinedOutput()
 			fmt.Fprintf(logw, "at %v ran %q: err=%v %s\n", time.Since(t0).Round(time.Millisecond), e.Cmd, err, strings.TrimSpace(string(out)))
+			if err != nil { // the experiment did not happen as planned
+				mu.Lock()
+				evErrs = append(evErrs, fmt.Errorf("event %q: %w", e.Cmd, err))
+				mu.Unlock()
+			}
 		}(e)
 	}
 
@@ -400,8 +424,12 @@ func run(c config, qs []string, logw io.Writer) ([]outcome, []sample, error) {
 		wg.Add(1)
 		go func(i int, a arrival) {
 			defer wg.Done()
-			lag := time.Since(t0) - a.At
-			code, body, err := get(a.Q)
+			var sent atomic.Int64 // when the request was first written, since t0
+			code, body, err := get(a.Q, func() { sent.CompareAndSwap(0, int64(time.Since(t0))) })
+			lag := time.Duration(sent.Load()) - a.At
+			if sent.Load() == 0 { // never written
+				lag = time.Since(t0) - a.At
+			}
 			o := outcome{At: a.At, Q: a.Q, SendLag: lag, Latency: time.Since(t0) - a.At, Kind: "error"}
 			if err == nil {
 				o.Kind, o.IDs = classify(code, body)
@@ -412,7 +440,7 @@ func run(c config, qs []string, logw io.Writer) ([]outcome, []sample, error) {
 	wg.Wait()
 	close(stop)
 	bg.Wait()
-	return outs, samples, nil
+	return outs, samples, lags, errors.Join(evErrs...)
 }
 
 // kept returns the share of the true top k that ids holds.
@@ -452,7 +480,7 @@ func truth(shards []*search.Index, q string, k int) []search.Hit {
 	return m
 }
 
-func phaseStats(c config, outs []outcome, samples []sample, shards []*search.Index) []PhaseStats {
+func phaseStats(c config, outs []outcome, samples []sample, lags []lagObs, shards []*search.Index) []PhaseStats {
 	var res []PhaseStats
 	var from time.Duration
 	for _, p := range c.Phases {
@@ -460,7 +488,7 @@ func phaseStats(c config, outs []outcome, samples []sample, shards []*search.Ind
 		st := PhaseStats{Rate: p.Rate, Kinds: map[string]int{}}
 		var lat, sendLag []float64
 		good, complete := 0, 0
-		keptSum, answered := 0.0, 0
+		keptSum, partial := 0.0, 0
 		for _, o := range outs {
 			if o.At < from || o.At >= to {
 				continue
@@ -469,10 +497,8 @@ func phaseStats(c config, outs []outcome, samples []sample, shards []*search.Ind
 			st.Kinds[o.Kind]++
 			sendLag = append(sendLag, float64(o.SendLag)/1e6)
 			if o.Kind == "complete" || o.Kind == "partial" {
-				answered++
-				if o.Kind == "complete" {
-					keptSum++
-				} else if shards != nil {
+				if o.Kind == "partial" && shards != nil {
+					partial++
 					keptSum += kept(o.IDs, truth(shards, o.Q, c.K))
 				}
 				lat = append(lat, float64(o.Latency)/1e6)
@@ -490,8 +516,8 @@ func phaseStats(c config, outs []outcome, samples []sample, shards []*search.Ind
 			st.CompleteFrac = float64(complete) / float64(st.Sent)
 		}
 		st.Kept = -1
-		if shards != nil && answered > 0 {
-			st.Kept = keptSum / float64(answered)
+		if partial > 0 {
+			st.Kept = keptSum / float64(partial)
 		}
 		st.P50, st.P99 = pct(lat, .5), pct(lat, .99)
 		st.SendLagP99 = pct(sendLag, .99)
@@ -500,11 +526,15 @@ func phaseStats(c config, outs []outcome, samples []sample, shards []*search.Ind
 			// A sample covers the second before s.At; use those inside the phase.
 			if s.At > from+time.Second/2 && s.At <= to+time.Second/2 {
 				st.CPUMax = math.Max(st.CPUMax, s.Busy)
-				ls = append(ls, s.Lag...)
+			}
+		}
+		for _, l := range lags {
+			if l.At >= from && l.At < to {
+				ls = append(ls, l.Lag)
 			}
 		}
 		st.LagP99 = pct(ls, .99)
-		st.Valid = st.SendLagP99 <= c.MaxLag && st.LagP99 <= c.MaxLag
+		st.Valid = len(ls) > 0 && st.SendLagP99 <= c.MaxLag && st.LagP99 <= c.MaxLag
 		res = append(res, st)
 		from = to
 	}
@@ -525,7 +555,7 @@ func capacity(ps []PhaseStats, frac float64) float64 {
 
 func printTable(w io.Writer, ps []PhaseStats) {
 	fmt.Fprintf(w, "%8s %6s %8s %9s %6s %6s %6s %6s %6s %7s %7s %8s %5s %6s %s\n",
-		"offered", "sent", "goodput", "complete%", "part", "stale", "shed", "error", "p50ms", "p99ms", "topk", "sendlag", "cpu", "lag99", "valid")
+		"offered", "sent", "goodput", "complete%", "part", "stale", "shed", "error", "p50ms", "p99ms", "pkept", "sendlag", "cpu", "lag99", "valid")
 	for _, p := range ps {
 		v := "ok"
 		if !p.Valid {
@@ -614,11 +644,11 @@ func main() {
 			fail(err)
 		}
 	}
-	outs, samples, err := run(c, qs, os.Stdout)
+	outs, samples, lags, err := run(c, qs, os.Stdout)
 	if err != nil {
 		fail(err)
 	}
-	ps := phaseStats(c, outs, samples, shards)
+	ps := phaseStats(c, outs, samples, lags, shards)
 	printTable(os.Stdout, ps)
 	capQPS := capacity(ps, *capFrac)
 	fmt.Printf("capacity_qps %.0f\n", capQPS)
