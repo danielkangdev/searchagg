@@ -328,7 +328,11 @@ func run(c config, qs []string, logw io.Writer) ([]outcome, []sample, []lagObs, 
 		}
 		if wrote != nil {
 			req = req.WithContext(httptrace.WithClientTrace(req.Context(),
-				&httptrace.ClientTrace{WroteRequest: func(httptrace.WroteRequestInfo) { wrote() }}))
+				&httptrace.ClientTrace{WroteRequest: func(i httptrace.WroteRequestInfo) {
+					if i.Err == nil { // a failed write is retried on another connection
+						wrote()
+					}
+				}}))
 		}
 		resp, err := client.Do(req)
 		if err != nil {
@@ -426,8 +430,9 @@ func run(c config, qs []string, logw io.Writer) ([]outcome, []sample, []lagObs, 
 			defer wg.Done()
 			var sent atomic.Int64 // when the request was first written, since t0
 			code, body, err := get(a.Q, func() { sent.CompareAndSwap(0, int64(time.Since(t0))) })
-			lag := time.Duration(sent.Load()) - a.At
-			if sent.Load() == 0 { // never written
+			w := sent.Load()
+			lag := time.Duration(w) - a.At
+			if w == 0 { // never written
 				lag = time.Since(t0) - a.At
 			}
 			o := outcome{At: a.At, Q: a.Q, SendLag: lag, Latency: time.Since(t0) - a.At, Kind: "error"}

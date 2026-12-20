@@ -84,9 +84,11 @@ func (c *cluster) RoundTrip(r *http.Request) (*http.Response, error) {
 	c.mu.Lock()
 	n := c.replicas[r.URL.Host]
 	state := n.state
-	s := &span{Shard: n.shard, Replica: n.replica, Start: ms(time.Since(c.began[rid])), Result: "ok"}
-	began := c.began[rid]
-	c.spans[rid] = append(c.spans[rid], s)
+	began, open := c.began[rid]
+	s := &span{Shard: n.shard, Replica: n.replica, Start: ms(time.Since(began)), Result: "ok"}
+	if open { // else the query has already been answered
+		c.spans[rid] = append(c.spans[rid], s)
+	}
 	c.mu.Unlock()
 	finish := func(result string) {
 		c.mu.Lock()
@@ -201,6 +203,7 @@ func query(c *cluster, a *agg.Aggregator, q string) answer {
 		out.Spans = append(out.Spans, v)
 	}
 	delete(c.spans, key)
+	delete(c.began, key)
 	c.mu.Unlock()
 	return out
 }
@@ -227,13 +230,15 @@ func main() {
 	}))
 	js.Global().Set("searchaggQuery", js.FuncOf(func(_ js.Value, args []js.Value) any {
 		q := strings.TrimSpace(args[0].String())
-		return js.Global().Get("Promise").New(js.FuncOf(func(_ js.Value, p []js.Value) any {
+		run := js.FuncOf(func(_ js.Value, p []js.Value) any {
 			go func() {
 				b, _ := json.Marshal(query(c, a, q))
 				p[0].Invoke(string(b))
 			}()
 			return nil
-		}))
+		})
+		defer run.Release() // the Promise constructor has called it by then
+		return js.Global().Get("Promise").New(run)
 	}))
 	if f := js.Global().Get("searchaggReady"); f.Type() == js.TypeFunction {
 		f.Invoke()

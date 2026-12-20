@@ -7,7 +7,7 @@
 //
 // Redirects that have the same terms as their target's title (case or
 // punctuation variants) are left out as too easy. The rest are split in two
-// halves by a hash of the name: -half tune is for choosing search.TitleWeight
+// halves by a hash of the normalized name: -half tune is for choosing search.TitleWeight
 // (-weights tries several), -half test for reporting it.
 package main
 
@@ -47,7 +47,7 @@ func readItems(path, half string) ([]item, error) {
 		if n == "" || n == search.NormalizeQuery(title) {
 			continue
 		}
-		if (shard.HashString(q)%2 == 0) == (half == "tune") {
+		if (shard.HashString(n)%2 == 0) == (half == "tune") {
 			out = append(out, item{q, title})
 		}
 	}

@@ -4,12 +4,13 @@
 # searchd processes behind one searchagg), runs cmd/realload against it, and
 # stops it. Every block takes under 10 minutes.
 #
-#   scripts/real-load.sh BLOCK      BLOCK = E C O1 O2 O3 H1 H2 H3 K KQ
+#   scripts/real-load.sh BLOCK      BLOCK = E C CA O1 O2 O3 H1 H2 H3 K KQ
 #
 #   E   ceiling of the RPC path: empty queries, no search work, without
 #       coalescing (they are all the same query) (about 2 min)
 #   C   capacity: a ramp of real queries, seed 11, without admission control,
 #       which would shed before the deadline is at risk (about 3 min)
+#   CA  C with admission control, the default of cmd/searchagg (about 3 min)
 #   O<seed>  overload at twice the capacity, without and with admission
 #       control (about 2.5 min)
 #   H<seed>  hedging off and on at half and 90% of the capacity (about 2 min)
@@ -164,9 +165,11 @@ E)
 	start_cluster -coalesce=false -admit=false
 	load empty-seed11 -empty -seed 11 -phases "$(phases "$EMPTY_RAMP")"
 	;;
-C)
-	start_cluster -admit=false
-	load capacity-seed11 -seed 11 -phases "$(phases "$RAMP")"
+C | CA)
+	admit=false name=capacity
+	if [ "$BLOCK" = CA ]; then admit=true name=capacity-admit; fi
+	start_cluster -admit="$admit"
+	load "$name-seed11" -seed 11 -phases "$(phases "$RAMP")"
 	;;
 O*)
 	need_cap
