@@ -13,7 +13,7 @@ import (
 
 func TestRunWritesJSONLines(t *testing.T) {
 	out := filepath.Join(t.TempDir(), "a.jsonl")
-	n, err := run("../../wiki/testdata/fixture.xml", out, "", 10, 0)
+	n, err := run("../../wiki/testdata/fixture.xml", out, "", "", 10, 0)
 	if err != nil || n != 10 {
 		t.Fatalf("n=%d err=%v", n, err)
 	}
@@ -35,7 +35,7 @@ func TestRunWritesJSONLines(t *testing.T) {
 
 func TestRunWritesQueries(t *testing.T) {
 	dir := t.TempDir()
-	if _, err := run("../../wiki/testdata/fixture.xml", filepath.Join(dir, "a.jsonl"), filepath.Join(dir, "q.tsv"), 0, 0); err != nil {
+	if _, err := run("../../wiki/testdata/fixture.xml", filepath.Join(dir, "a.jsonl"), filepath.Join(dir, "q.tsv"), filepath.Join(dir, "r.tsv"), 0, 0); err != nil {
 		t.Fatal(err)
 	}
 	b, err := os.ReadFile(filepath.Join(dir, "q.tsv"))

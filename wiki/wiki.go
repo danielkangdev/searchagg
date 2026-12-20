@@ -24,11 +24,13 @@ type Article struct {
 }
 
 type page struct {
-	Title    string    `xml:"title"`
-	NS       int       `xml:"ns"`
-	ID       int       `xml:"id"`
-	Redirect *struct{} `xml:"redirect"`
-	Text     string    `xml:"revision>text"`
+	Title    string `xml:"title"`
+	NS       int    `xml:"ns"`
+	ID       int    `xml:"id"`
+	Redirect *struct {
+		Title string `xml:"title,attr"`
+	} `xml:"redirect"`
+	Text string `xml:"revision>text"`
 }
 
 // Read streams the pages of a dump and calls fn for each article: namespace
@@ -37,8 +39,9 @@ type page struct {
 func Read(r io.Reader, fn func(Article) error) error { return ReadAll(r, fn, nil) }
 
 // ReadAll is Read that also calls redirect, if not nil, with the title of
-// each main-namespace redirect page (another name for an article).
-func ReadAll(r io.Reader, fn func(Article) error, redirect func(title string) error) error {
+// each main-namespace redirect page (another name for an article) and the
+// title it leads to ("" if the dump does not say).
+func ReadAll(r io.Reader, fn func(Article) error, redirect func(title, target string) error) error {
 	dec := xml.NewDecoder(r)
 	for {
 		tok, err := dec.Token()
@@ -61,7 +64,11 @@ func ReadAll(r io.Reader, fn func(Article) error, redirect func(title string) er
 		}
 		if p.Redirect != nil || strings.HasPrefix(strings.ToUpper(strings.TrimSpace(p.Text)), "#REDIRECT") {
 			if redirect != nil {
-				if err := redirect(p.Title); err != nil {
+				target := ""
+				if p.Redirect != nil {
+					target = p.Redirect.Title
+				}
+				if err := redirect(p.Title, target); err != nil {
 					return err
 				}
 			}
@@ -135,24 +142,43 @@ func Strip(s string) string {
 	return strings.TrimSpace(s)
 }
 
-// removeNested deletes every open...close span, counting nesting.
+// removeNested deletes every open...close span, counting nesting. An open
+// without its close is dropped alone, so that one typo in the markup does not
+// delete the rest of the article.
 func removeNested(s, open, close string) string {
 	var b strings.Builder
+	for i := 0; i < len(s); {
+		if !strings.HasPrefix(s[i:], open) {
+			b.WriteByte(s[i])
+			i++
+			continue
+		}
+		if n := spanLen(s[i:], open, close); n > 0 {
+			i += n
+		} else {
+			i += len(open)
+		}
+	}
+	return b.String()
+}
+
+// spanLen is the length of the balanced span s starts with, 0 if it never ends.
+func spanLen(s, open, close string) int {
 	depth := 0
 	for i := 0; i < len(s); {
 		switch {
 		case strings.HasPrefix(s[i:], open):
 			depth++
 			i += len(open)
-		case depth > 0 && strings.HasPrefix(s[i:], close):
+		case strings.HasPrefix(s[i:], close):
 			depth--
 			i += len(close)
-		default:
 			if depth == 0 {
-				b.WriteByte(s[i])
+				return i
 			}
+		default:
 			i++
 		}
 	}
-	return b.String()
+	return 0
 }

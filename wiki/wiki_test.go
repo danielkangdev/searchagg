@@ -50,6 +50,7 @@ func TestStrip(t *testing.T) {
 		"* one\n* two":                                     "one\ntwo",
 		"[https://example.org Example site]":               "Example site",
 		"{|\n| a || b\n|}\nAfter":                          "After",
+		"A {{broken|x and the rest":                        "A broken|x and the rest",
 		"x <!-- hidden --> y &amp; z":                      "x y & z",
 	}
 	for in, want := range cases {
@@ -77,8 +78,8 @@ func TestReadAllRedirects(t *testing.T) {
 	var redirects []string
 	links := 0
 	err = ReadAll(f, func(a Article) error { links += len(a.Links); return nil },
-		func(title string) error { redirects = append(redirects, title); return nil })
-	if err != nil || len(redirects) != 1 || redirects[0] != "Soccer" || links == 0 {
+		func(title, target string) error { redirects = append(redirects, title+">"+target); return nil })
+	if err != nil || len(redirects) != 1 || redirects[0] != "Soccer>Football" || links == 0 {
 		t.Fatalf("err %v, redirects %q, %d links", err, redirects, links)
 	}
 }

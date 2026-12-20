@@ -2,6 +2,9 @@
 // per line: {"id":..,"title":..,"text":..}. It reads the dump as published
 // (.xml.bz2) or uncompressed (.xml).
 //
+// With -redirects it also writes "name<TAB>article title" for each redirect
+// to a written article: names with a known right answer (cmd/evalsearch).
+//
 // With -queries it also writes the strings readers use to name articles,
 // one per line as "count<TAB>text": titles of the articles written, titles
 // of redirects, and the visible text of links in those articles. The load
@@ -28,7 +31,7 @@ import (
 
 var errEnough = errors.New("enough articles")
 
-func run(in, out, queriesOut string, max, minChars int) (int, error) {
+func run(in, out, queriesOut, redirectsOut string, max, minChars int) (int, error) {
 	f, err := os.Open(in)
 	if err != nil {
 		return 0, err
@@ -46,6 +49,8 @@ func run(in, out, queriesOut string, max, minChars int) (int, error) {
 	enc := json.NewEncoder(w)
 	n := 0
 	names := map[string]int{}
+	written := map[string]bool{}
+	var redirects [][2]string
 	err = wiki.ReadAll(r, func(a wiki.Article) error {
 		if len(a.Text) < minChars {
 			return nil
@@ -53,6 +58,7 @@ func run(in, out, queriesOut string, max, minChars int) (int, error) {
 		if err := enc.Encode(a); err != nil {
 			return err
 		}
+		written[a.Title] = true
 		if queriesOut != "" {
 			names[a.Title]++
 			for _, l := range a.Links {
@@ -63,10 +69,11 @@ func run(in, out, queriesOut string, max, minChars int) (int, error) {
 			return errEnough
 		}
 		return nil
-	}, func(title string) error {
+	}, func(title, target string) error {
 		if queriesOut != "" {
 			names[title]++
 		}
+		redirects = append(redirects, [2]string{title, target})
 		return nil
 	})
 	if errors.Is(err, errEnough) {
@@ -74,6 +81,15 @@ func run(in, out, queriesOut string, max, minChars int) (int, error) {
 	}
 	if err == nil && queriesOut != "" {
 		err = writeNames(queriesOut, names)
+	}
+	if err == nil && redirectsOut != "" {
+		var b strings.Builder
+		for _, r := range redirects {
+			if written[r[1]] {
+				fmt.Fprintf(&b, "%s\t%s\n", r[0], r[1])
+			}
+		}
+		err = os.WriteFile(redirectsOut, []byte(b.String()), 0o644)
 	}
 	if err2 := w.Flush(); err == nil {
 		err = err2
@@ -123,8 +139,9 @@ func main() {
 	max := flag.Int("max", 0, "stop after this many articles (0 = all)")
 	minChars := flag.Int("min-chars", 200, "skip articles with less plain text (stubs)")
 	queries := flag.String("queries", "", "also write titles, redirect titles and link texts here (count<TAB>text)")
+	redirects := flag.String("redirects", "", "also write redirects to the written articles here (name<TAB>article title)")
 	flag.Parse()
-	n, err := run(*in, *out, *queries, *max, *minChars)
+	n, err := run(*in, *out, *queries, *redirects, *max, *minChars)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "wikiload:", err)
 		os.Exit(1)

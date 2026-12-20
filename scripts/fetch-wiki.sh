@@ -4,7 +4,7 @@
 # Usage: sh scripts/fetch-wiki.sh          (run from the repository root)
 # Writes data/ (not committed): the dump, data/articles.jsonl,
 # data/queries.tsv (titles, redirect titles and link texts, for the load
-# test) and data/SOURCE.txt.
+# test), data/redirects.tsv (for cmd/evalsearch) and data/SOURCE.txt.
 # The text is CC BY-SA 4.0 (and GFDL); see data/SOURCE.txt for attribution.
 set -e
 cd "$(dirname "$0")/.."
@@ -32,4 +32,4 @@ Text by the contributors of Simple English Wikipedia; see each article's
 history at https://simple.wikipedia.org/wiki/<Title>.
 Downloaded: $(date -u +%Y-%m-%dT%H:%M:%SZ)
 SRC
-go run ./cmd/wikiload -in "data/$NAME" -out data/articles.jsonl -queries data/queries.tsv
+go run ./cmd/wikiload -in "data/$NAME" -out data/articles.jsonl -queries data/queries.tsv -redirects data/redirects.tsv
