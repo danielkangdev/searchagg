@@ -24,23 +24,29 @@ type Gauge struct{ f func() float64 }
 // Histogram has fixed upper bounds (seconds); counts are cumulative on output.
 type Histogram struct {
 	bounds []float64
-	counts []atomic.Int64 // per bucket, non-cumulative; last = +Inf
-	sumMu  sync.Mutex
+	mu     sync.Mutex // guards counts and sum, so a scrape sees both at one instant
+	counts []int64    // per bucket, non-cumulative; last = +Inf
 	sum    float64
-	n      atomic.Int64
 }
 
 func NewHistogram(bounds []float64) *Histogram {
-	return &Histogram{bounds: bounds, counts: make([]atomic.Int64, len(bounds)+1)}
+	return &Histogram{bounds: bounds, counts: make([]int64, len(bounds)+1)}
 }
 
 func (h *Histogram) Observe(v float64) {
 	i := sort.SearchFloat64s(h.bounds, v)
-	h.counts[i].Add(1)
-	h.n.Add(1)
-	h.sumMu.Lock()
+	h.mu.Lock()
+	h.counts[i]++
 	h.sum += v
-	h.sumMu.Unlock()
+	h.mu.Unlock()
+}
+
+// snapshot copies the state under the lock, so the caller can write it out
+// without blocking Observe.
+func (h *Histogram) snapshot() (counts []int64, sum float64) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return append([]int64(nil), h.counts...), h.sum
 }
 
 // LatencyBuckets: 14 bounds, 5 ms to 2 s.
@@ -136,20 +142,18 @@ func (r *Registry) WriteText(w io.Writer) {
 		case s.gauge != nil:
 			fmt.Fprintf(w, "%s%s %g\n", s.name, s.labels, s.gauge.f())
 		case s.hist != nil:
+			counts, sum := s.hist.snapshot()
 			var cum int64
 			for i, b := range s.hist.bounds {
-				cum += s.hist.counts[i].Load()
+				cum += counts[i]
 				fmt.Fprintf(w, "%s_bucket%s %d\n", s.name, withLabel(s.labels, "le", fmt.Sprint(b)), cum)
 			}
-			cum += s.hist.counts[len(s.hist.bounds)].Load()
+			cum += counts[len(s.hist.bounds)]
 			fmt.Fprintf(w, "%s_bucket%s %d\n", s.name, withLabel(s.labels, "le", "+Inf"), cum)
-			s.hist.sumMu.Lock()
-			sum := s.hist.sum
-			s.hist.sumMu.Unlock()
 			if math.IsNaN(sum) {
 				sum = 0
 			}
-			fmt.Fprintf(w, "%s_sum%s %g\n%s_count%s %d\n", s.name, s.labels, sum, s.name, s.labels, s.hist.n.Load())
+			fmt.Fprintf(w, "%s_sum%s %g\n%s_count%s %d\n", s.name, s.labels, sum, s.name, s.labels, cum)
 		}
 	}
 }
