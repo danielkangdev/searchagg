@@ -1,6 +1,7 @@
 // Package rpc is the aggregator's HTTP client for one shard replica.
 //
-// Protocol: GET /s?qh=<query hash>&rid=<request id>&k=<k>
+// Protocol: GET /s?qh=<query hash>&rid=<request id>&k=<k>[&q=<query>]
+// (a real shard searches q; a simulated one scores by the hash)
 // The absolute deadline travels in the X-Deadline header (unix nanos); the
 // server derives its own context from it, so the deadline holds even if a
 // cancellation is not delivered. Cancelling the client context closes the

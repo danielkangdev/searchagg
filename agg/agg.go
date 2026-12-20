@@ -98,7 +98,7 @@ func (r *Result) Snapshot() int64 { return r.snapshot }
 func (r *Result) Bytes() int {
 	n := 8*len(r.Missing) + 96
 	for _, h := range r.Hits {
-		n += 56 + len(h.Title) + len(h.Snippet)
+		n += 24 + len(h.Title) + len(h.Snippet) // 24 as before for simulated hits, which have no text
 	}
 	return n
 }

@@ -1,4 +1,4 @@
-# SearchAgg: distributed search aggregation service
+# SearchAgg: a small sharded search engine and its aggregator
 
 [![CI](https://github.com/danielkangdev/searchagg/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/danielkangdev/searchagg/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
@@ -6,17 +6,154 @@
 [![Standard library only](https://img.shields.io/badge/dependencies-none-brightgreen?logo=go&logoColor=white)](go.mod)
 ![Prometheus format](https://img.shields.io/badge/metrics-Prometheus%20format-E6522C?logo=prometheus&logoColor=white)
 
-A Go query aggregation service in front of a 64-shard x 3-replica cluster of
-simulated index shards, with hedged requests, request coalescing, partial
+A search engine over Simple English Wikipedia, written in Go with the
+standard library only (Go 1.24.7 or later, as `go.mod` requires):
+
+- its own inverted index with BM25 ranking, titles and snippets (`search/`);
+- shards as separate processes, each with replicas (`cmd/searchd`), indexed
+  with global statistics so that the sharded answer equals a single index;
+- an aggregator (`cmd/searchagg`) that fans each query out to every shard,
+  hedges slow replicas, fails over from dead ones, returns partial results
+  when a shard is missing, and sheds queries under overload (`agg/`,
+  `hedge/`, `admit/`), with a plain search page and Prometheus metrics;
+- an open-loop load test with real queries against real processes
+  (`cmd/realload`, `scripts/real-load.sh`).
+
+The aggregator was first built and measured against a simulated cluster.
+Those experiments are kept below, under [Simulated experiments](#simulated-experiments),
+and are separate from the real engine: none of their numbers describe it.
+
+How a query travels and what each file does: [docs/WALKTHROUGH.md](docs/WALKTHROUGH.md).
+
+## Try it
+
+Without any download, a 36-article self-written fixture is indexed:
+
+    scripts/local-cluster.sh      # 3 shards x 2 replicas + aggregator, as local processes
+    # search page: http://127.0.0.1:8080/   JSON: /search?q=...   metrics: /metrics
+    scripts/kill-demo.sh          # in a second terminal: kill a replica, then its shard
+
+With Docker (the compose file has not been run by the author yet):
+
+    docker compose up --build     # same cluster; page on http://localhost:8080/
+    MODE=compose scripts/kill-demo.sh
+
+With the real data (one download from dumps.wikimedia.org):
+
+    sh scripts/fetch-wiki.sh      # dump -> data/articles.jsonl, data/queries.tsv
+    scripts/local-cluster.sh      # or docker compose up --build
+
+In the kill demo, while one replica of a shard is down, answers stay
+complete (the dead replica is ejected for 2 s at a time after a failed
+connection, so it stops taking primaries); once the whole shard is down,
+answers are partial and say which shard is missing.
+
+## Data and licence
+
+`scripts/fetch-wiki.sh` downloads the latest `simplewiki-*-pages-articles.xml.bz2`
+from the official Wikimedia dumps (dumps.wikimedia.org), checks its SHA-1
+and records the URL, dump date and checksum in `data/SOURCE.txt`. The text
+is by the contributors of Simple English Wikipedia under CC BY-SA 4.0 (and
+GFDL). Neither the dump nor any index is committed (`data/` is ignored).
+Main-namespace articles are kept, redirects and stubs (under 200 characters
+of text) are dropped, and the wikitext is reduced to plain text by a simple
+stripper (`wiki/`): good enough for an index, not a renderer.
+
+## Real load test
+
+`scripts/real-load.sh` runs one block at a time (each under 10 minutes) on a
+freshly started cluster: by default 4 shards x 2 replicas, each replica a
+process pinned to its own CPU with `GOMAXPROCS=1` and one search at a time
+(so waiting happens in the replica's queue, where it is measured and
+reported to the aggregator), and the aggregator and load generator on the
+remaining CPUs. Nothing is simulated: no artificial service times, no
+injected faults.
+
+- **Queries** are drawn, seeded and weighted by frequency, from the dump's
+  article titles, redirect titles and link texts. They are a proxy for what
+  people type, not real user traffic.
+- **Open loop**: Poisson arrivals fixed in advance; latency counts from the
+  scheduled time, so a slow server cannot slow the load down.
+- **Validity**: under real load a busy CPU is what is measured, so the CPU
+  rule of the simulated runs does not apply. A phase is valid when the load
+  generator keeps its schedule (p99 lateness of sends and of a 5 ms sleep at
+  most 10 ms).
+- **Capacity**: the highest offered rate of a valid phase with at least 99%
+  of queries answered complete within the deadline (300 ms).
+- **Partial answers**: the share of the true top 10 they kept, computed
+  afterwards from the shard indexes.
+
+Blocks: `E` the ceiling of the RPC path (empty queries), `C` the capacity
+ramp (seed 11), `O<seed>` twice the capacity without and with admission
+control, `H<seed>` hedging off and on, `K` a replica and then its shard
+killed at 70% of the capacity, `KQ` the same with admission control on the
+largest replica delay instead of the median. Settings are tuned on seed 11
+only; seeds 1-3 are for reporting.
+
+**Measured so far: nothing on the real data.** The only runs are a check on
+a 4-CPU cloud container with the 36-article fixture
+(`results/real/cloud-4cpu-check/`), which shows that every block runs; the
+fixture never saturates the cluster, so its numbers say nothing about
+performance. The measurements are planned on a 12-CPU laptop. Open
+questions they are meant to answer: whether hedging helps when a slow query
+is slow on every replica; whether admission control, tuned on the
+simulation's 120 ms service times, helps with millisecond searches; and
+whether the median replica delay misses one overloaded shard after a
+replica dies (a unit test shows that it does in principle;
+`admit/admit_test.go`).
+
+## Layout
+
+- search/    tokenizer, inverted index, BM25 top-k, snippets, shard builder
+             with global statistics, save/load
+- wiki/      reads MediaWiki XML dumps, wikitext to plain text, link texts
+- cmd/wikiload  dump to articles (JSON lines) and the query proxy
+- cmd/indexer   articles to shard-N.idx files
+- cmd/searchd   one replica of one shard over HTTP
+- cmd/searchagg the aggregator, with /search, /metrics and the search page
+- cmd/realload  open-loop load generator for the real cluster
+- scripts/   fetch-wiki.sh, local-cluster.sh, kill-demo.sh, real-load.sh
+- hedge/     per-shard state machine: hedge + failover, instance and per-shard
+             budgets, CAS-reserved replica slots, server load signal,
+             latency-inflation breaker (cluster-wide slowdown only),
+             p95 hedge delay with optional censored samples (Kaplan-Meier),
+             temporary ejection of unreachable replicas
+- coalesce/  generation-safe request coalescing, per-key flight cap,
+             byte-bounded LRU stale cache with TTL and version check, RPC limiter
+- shard/     shard replica HTTP server: a real search engine, or simulated
+             scoring with a log-normal service time and deterministic faults
+             (reload slowdowns, hangs, errors, outages); deadline header,
+             cancellation checks, concurrency limit, optional bounded worker
+             queue that reports queueing delay
+- admit/     admission control: limit on fan-outs in flight, driven by the
+             queueing delay the shards report
+- rpc/       HTTP client for one replica (deadline header, load signal)
+- agg/       aggregator: fan-out, top-K merge, partial results, coalescing
+             with failure isolation (stale, else one coalesced retry),
+             stale fallback, global RPC limit, /search and /metrics
+- metrics/   counters, gauges, histograms in Prometheus text format
+- cluster/   starts N simulated shards x R replicas on loopback
+- cmd/bench  simulated experiments; writes results/<tag>-seed<N>.json
+- cmd/diag   idle single-query latency check (simulated)
+- sim/       discrete simulations (budget ratios, partial-result quality)
+- results/   the simulated runs and their console logs; results/real/ the
+             real load test
+
+## Simulated experiments
+
+Everything in this section uses simulated shards, not the search engine
+above.
+
+The same aggregator in front of a 64-shard x 3-replica cluster of simulated
+index shards, with hedged requests, request coalescing, partial
 results, end-to-end deadlines, cancellation, admission control and
-Prometheus-format metrics. Standard library only (Go 1.24.7 or later, as
-`go.mod` requires).
+Prometheus-format metrics.
 
 All measurements come from a local loopback cluster on one machine, with
 simulated service times and injected faults. They describe this model, not
 any production system.
 
-## Results at a glance
+### Results at a glance
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/img/results-dark.svg">
@@ -34,33 +171,7 @@ p95 from about 350 ms to 75, 80 and 151 ms, p99 from 392 to 304-342 ms. The
 chart shows the earlier runs. Seed 1 was run twice: in the first run the
 laptop stalled for 0.8 s and the host-health rule below discards it.
 
-## Layout
-
-- hedge/     per-shard state machine: hedge + failover, instance and per-shard
-             budgets, CAS-reserved replica slots, server load signal,
-             latency-inflation breaker (cluster-wide slowdown only),
-             p95 hedge delay with optional censored samples (Kaplan-Meier)
-- coalesce/  generation-safe request coalescing, per-key flight cap,
-             byte-bounded LRU stale cache with TTL and version check, RPC limiter
-- shard/     shard replica HTTP server: real scoring, log-normal service time,
-             deterministic faults (reload slowdowns, hangs, errors, outages),
-             deadline header, cancellation checks, concurrency limit,
-             optional bounded worker queue that reports queueing delay
-- admit/     admission control: limit on fan-outs in flight, driven by the
-             queueing delay the shards report
-- rpc/       HTTP client for one replica (deadline header, load signal)
-- agg/       aggregator: fan-out, top-K merge, partial results, coalescing
-             with failure isolation (stale, else one coalesced retry),
-             stale fallback, global RPC limit, /search and /metrics
-- metrics/   counters, gauges, histograms in Prometheus text format
-- cluster/   starts N shards x R replicas on loopback; brute-force reference
-- cmd/bench  paired experiments and sensitivity scenarios; writes
-             results/<tag>-seed<N>.json (see results/run.sh)
-- cmd/diag   idle single-query latency check
-- sim/       discrete simulations (budget ratios, partial-result quality)
-- results/   the measured runs used in the design doc and their console logs
-
-## Overload
+### Overload
 
 The original shard model has no capacity: a replica's service time does not
 depend on its load, so the cluster cannot be overloaded. With
@@ -167,7 +278,7 @@ middle phase offers 90 queries/s, about twice the capacity, for 10 s:
 Tables: `python3 sim/overload_table.py results/laptop overload` (also
 `nofault`, `overload-mean`, `overload-cap4`, `overload-cap8`).
 
-## Hedge delay bias
+### Hedge delay bias
 
 The hedge fires at the p95 of the last 256 primary latencies, so about 5% of
 requests should cross it, yet the published runs sent about 6% extra
@@ -203,7 +314,7 @@ demand fits. A 7.5% budget also solves this, without `-km`, for about a quarter
 more extra requests; the correction then gains no latency. Under overload
 with protection the two budgets did not differ.
 
-## Run
+### Run
 
     go test -race ./...
     go build -o /tmp/bench ./cmd/bench
@@ -218,4 +329,5 @@ windows, so every request in a window sees the same outage.
 
 ## License
 
-[MIT](LICENSE)
+The code is under the [MIT](LICENSE) licence. Wikipedia text, when
+downloaded, is under CC BY-SA 4.0 (see above).
