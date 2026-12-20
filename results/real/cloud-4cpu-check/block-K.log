@@ -1,0 +1,27 @@
+# 2026-12-20T05:38:54Z block K on cloud-4cpu-check: 2 shards x 2 replicas, client CPUs 2-3, deadline 300ms
+# 4 CPUs, Intel(R) Xeon(R) Processor @ 2.30GHz
+# articles: 36 from data/real/fixture.jsonl
+== kill-seed1 -seed 1 -index-dir data/real -phases 3s@700,3s@700,3s@700 -at 3s=kill $(cat data/real/searchd-1-0.pid) -at 6s=kill $(cat data/real/searchd-1-1.pid)
+at 3.003s ran "kill $(cat data/real/searchd-1-0.pid)": err=<nil> 
+at 6.004s ran "kill $(cat data/real/searchd-1-1.pid)": err=<nil> 
+ offered   sent  goodput complete%   part  stale   shed  error  p50ms   p99ms    topk  sendlag   cpu  lag99 valid
+     700   2145    715.0    100.0%      0      0      0      0    1.1     2.4   1.000      1.1   25%    1.1 ok
+     700   2097    699.0    100.0%      0      0      0      0    1.0     2.4   1.000      1.1   22%    1.1 ok
+     700   2169    723.0      0.1%   2167      0      0      0    1.1     2.9   0.558      1.1   26%    1.1 ok
+capacity_qps 700
+== kill-seed2 -seed 2 -index-dir data/real -phases 3s@700,3s@700,3s@700 -at 3s=kill $(cat data/real/searchd-1-0.pid) -at 6s=kill $(cat data/real/searchd-1-1.pid)
+at 3.005s ran "kill $(cat data/real/searchd-1-0.pid)": err=<nil> 
+at 6.004s ran "kill $(cat data/real/searchd-1-1.pid)": err=<nil> 
+ offered   sent  goodput complete%   part  stale   shed  error  p50ms   p99ms    topk  sendlag   cpu  lag99 valid
+     700   2105    701.7    100.0%      0      0      0      0    1.1     2.3   1.000      1.1   24%    1.1 ok
+     700   2140    713.3    100.0%      0      0      0      0    1.1     4.0   1.000      1.1   24%    1.1 ok
+     700   2060    686.7      0.0%   2060      0      0      0    1.1     2.1   0.563      1.1   22%    1.1 ok
+capacity_qps 700
+== kill-seed3 -seed 3 -index-dir data/real -phases 3s@700,3s@700,3s@700 -at 3s=kill $(cat data/real/searchd-1-0.pid) -at 6s=kill $(cat data/real/searchd-1-1.pid)
+at 3.006s ran "kill $(cat data/real/searchd-1-0.pid)": err=<nil> 
+at 6.006s ran "kill $(cat data/real/searchd-1-1.pid)": err=<nil> 
+ offered   sent  goodput complete%   part  stale   shed  error  p50ms   p99ms    topk  sendlag   cpu  lag99 valid
+     700   2031    677.0    100.0%      0      0      0      0    1.2     2.7   1.000      1.1   28%    1.1 ok
+     700   2132    710.7    100.0%      0      0      0      0    1.1     2.7   1.000      1.1   25%    1.1 ok
+     700   2127    709.0      0.0%   2127      0      0      0    1.1     2.5   0.561      1.1   24%    1.2 ok
+capacity_qps 700

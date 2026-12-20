@@ -1,0 +1,49 @@
+{
+  "capacity_frac": 0.99,
+  "capacity_qps": 900,
+  "client_cpus": "2-3",
+  "deadline_ms": 300,
+  "empty_queries": false,
+  "events": "",
+  "label": "cloud-4cpu-check",
+  "per_phase": [
+    {
+      "offered_qps": 500,
+      "sent": 2023,
+      "outcomes": {
+        "complete": 2023
+      },
+      "goodput_qps": 505.75,
+      "complete_in_deadline_qps": 505.75,
+      "complete_in_deadline_frac": 1,
+      "P50": 1.127885,
+      "P99": 2.329955,
+      "send_lag_p99_ms": 1.127265,
+      "client_cpu_max": 0.18877551020408162,
+      "sleep_lag_p99_ms": 1.076394,
+      "valid": true,
+      "topk_kept": -1
+    },
+    {
+      "offered_qps": 900,
+      "sent": 3631,
+      "outcomes": {
+        "complete": 3631
+      },
+      "goodput_qps": 907.75,
+      "complete_in_deadline_qps": 907.75,
+      "complete_in_deadline_frac": 1,
+      "P50": 1.056945,
+      "P99": 2.54852,
+      "send_lag_p99_ms": 1.155272,
+      "client_cpu_max": 0.3036649214659686,
+      "sleep_lag_p99_ms": 1.106187,
+      "valid": true,
+      "topk_kept": -1
+    }
+  ],
+  "phases": "4s@500,4s@900",
+  "seed": 1,
+  "time": "2026-12-20T05:38:42Z",
+  "url": "http://127.0.0.1:8080"
+}

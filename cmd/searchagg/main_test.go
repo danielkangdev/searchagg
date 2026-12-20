@@ -55,7 +55,7 @@ func startCluster(t *testing.T, docs []search.Doc, shards int) ([][]string, []*h
 }
 
 func opts() options {
-	return options{Deadline: 2 * time.Second, K: 10, Hedge: true, Budget: 0.05, MaxMissing: 1, QueueLimit: 48}
+	return options{Deadline: 2 * time.Second, K: 10, Hedge: true, HedgeFloor: 5 * time.Millisecond, Budget: 0.05, MaxMissing: 1, QueueLimit: 48}
 }
 
 // Through the real aggregator and HTTP shards, the answer equals a single

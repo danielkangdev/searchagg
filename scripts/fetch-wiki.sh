@@ -2,7 +2,9 @@
 # Downloads the latest Simple English Wikipedia articles dump from the
 # official Wikimedia dumps, checks its SHA-1, and converts it to JSON lines.
 # Usage: sh scripts/fetch-wiki.sh          (run from the repository root)
-# Writes data/ (not committed): the dump, data/articles.jsonl, data/SOURCE.txt.
+# Writes data/ (not committed): the dump, data/articles.jsonl,
+# data/queries.tsv (titles, redirect titles and link texts, for the load
+# test) and data/SOURCE.txt.
 # The text is CC BY-SA 4.0 (and GFDL); see data/SOURCE.txt for attribution.
 set -e
 cd "$(dirname "$0")/.."
@@ -14,7 +16,10 @@ NAME=$(grep -o 'simplewiki-[0-9]*-pages-articles\.xml\.bz2$' data/sha1sums.txt |
 [ -n "$NAME" ] || { echo "no pages-articles dump listed" >&2; exit 1; }
 DATE=$(echo "$NAME" | sed 's/simplewiki-\([0-9]*\)-.*/\1/')
 URL=https://dumps.wikimedia.org/simplewiki/$DATE/$NAME
-[ -f "data/$NAME" ] || curl -fL "$URL" -o "data/$NAME.part" && mv -f "data/$NAME.part" "data/$NAME" 2>/dev/null || true
+if [ ! -f "data/$NAME" ]; then
+	curl -fL "$URL" -o "data/$NAME.part"
+	mv -f "data/$NAME.part" "data/$NAME"
+fi
 WANT=$(grep " $NAME\$" data/sha1sums.txt | cut -d' ' -f1)
 GOT=$(sha1sum "data/$NAME" | cut -d' ' -f1)
 [ "$WANT" = "$GOT" ] || { echo "SHA-1 mismatch for $NAME" >&2; exit 1; }
@@ -27,4 +32,4 @@ Text by the contributors of Simple English Wikipedia; see each article's
 history at https://simple.wikipedia.org/wiki/<Title>.
 Downloaded: $(date -u +%Y-%m-%dT%H:%M:%SZ)
 SRC
-go run ./cmd/wikiload -in "data/$NAME" -out data/articles.jsonl
+go run ./cmd/wikiload -in "data/$NAME" -out data/articles.jsonl -queries data/queries.tsv

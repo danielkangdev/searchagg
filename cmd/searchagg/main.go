@@ -25,6 +25,7 @@ type options struct {
 	Deadline   time.Duration
 	K          int
 	Hedge      bool
+	HedgeFloor time.Duration
 	Budget     float64
 	MaxMissing int
 	Admit      bool
@@ -73,7 +74,7 @@ func newAggregator(addrs [][]string, o options) *agg.Aggregator {
 	return agg.New(agg.Config{
 		Replicas: reps, K: o.K,
 		DefaultDeadline: o.Deadline, MergeReserve: 5 * time.Millisecond,
-		Hedge: o.Hedge, HedgeFloor: 5 * time.Millisecond,
+		Hedge: o.Hedge, HedgeFloor: o.HedgeFloor,
 		InstanceRatio: o.Budget, InstanceBurst: 64, ShardRatio: 0.2, ShardBurst: 4,
 		SatLimit: 16, QueueLimit: o.QueueLimit, Breaker: true, CensoredTracker: true,
 		Partial: o.MaxMissing > 0, MaxMissing: o.MaxMissing,
@@ -92,6 +93,7 @@ func main() {
 	flag.DurationVar(&o.Deadline, "deadline", 300*time.Millisecond, "end-to-end deadline of a query")
 	flag.IntVar(&o.K, "k", 10, "results per query")
 	flag.BoolVar(&o.Hedge, "hedge", true, "hedge slow replicas")
+	flag.DurationVar(&o.HedgeFloor, "hedge-floor", 5*time.Millisecond, "no hedge before this time")
 	flag.Float64Var(&o.Budget, "budget", 0.05, "hedge budget (extra/primary)")
 	flag.IntVar(&o.MaxMissing, "max-missing", 1, "shards a partial answer may lack (0 = only complete answers)")
 	flag.BoolVar(&o.Admit, "admit", true, "admission control")
@@ -101,6 +103,7 @@ func main() {
 	flag.Float64Var(&o.AdmitCfg.Max, "admit-max", 1024, "admission: largest limit")
 	flag.Float64Var(&o.AdmitCfg.Increase, "admit-increase", 2, "admission: limit added per window below target")
 	flag.Float64Var(&o.AdmitCfg.Beta, "admit-beta", 0.5, "admission: cut per unit of relative excess delay")
+	flag.Float64Var(&o.AdmitCfg.Quantile, "admit-quantile", 0.5, "admission: quantile over replicas of their window delays (1 = the largest)")
 	flag.Int64Var(&o.QueueLimit, "queue-limit", 48, "no hedge to a replica reporting this many requests in flight")
 	flag.Parse()
 	addrs, err := parseShards(*shards)

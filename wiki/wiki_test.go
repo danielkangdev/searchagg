@@ -58,3 +58,27 @@ func TestStrip(t *testing.T) {
 		}
 	}
 }
+
+func TestLinkTexts(t *testing.T) {
+	got := LinkTexts("See [[Moon]], [[Earth#Orbit|our ''planet'']], [[File:x.jpg|thumb|[[Sun]] glare]], " +
+		"[[Category:Space]], [[wikt:moon|moon]] and [[Tides|]] <!-- [[Hidden]] -->")
+	want := []string{"Moon", "our planet", "Tides"}
+	if strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+}
+
+func TestReadAllRedirects(t *testing.T) {
+	f, err := os.Open("testdata/fixture.xml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	var redirects []string
+	links := 0
+	err = ReadAll(f, func(a Article) error { links += len(a.Links); return nil },
+		func(title string) error { redirects = append(redirects, title); return nil })
+	if err != nil || len(redirects) != 1 || redirects[0] != "Soccer" || links == 0 {
+		t.Fatalf("err %v, redirects %q, %d links", err, redirects, links)
+	}
+}

@@ -265,3 +265,35 @@ func TestMeanIncludesExpiries(t *testing.T) {
 		t.Fatalf("signal %v, want 50ms", d)
 	}
 }
+
+// The blind spot of the median, at the layout of the real load test: 4
+// shards x 2 replicas, replica 3 dead (no reports) and its partner, replica
+// 2, carrying the whole shard with a long queue. Every query needs that
+// shard, yet the median of the replicas does not move. The largest value
+// (Quantile 1) sees it, at the cost of reacting to any one slow replica.
+func TestOneOverloadedShardAndTheQuantile(t *testing.T) {
+	for _, tc := range []struct {
+		q       float64
+		wantCut bool
+	}{{0.5, false}, {1, true}} {
+		cf := cfg()
+		cf.Quantile = tc.q
+		c := New(cf, 8)
+		now := time.Unix(0, 0)
+		c.TryAcquire(now)
+		for r := 0; r < 8; r++ {
+			switch r {
+			case 2:
+				c.Observe(r, 200*time.Millisecond, now)
+			case 3: // dead
+			default:
+				c.Observe(r, time.Millisecond, now)
+			}
+		}
+		before := c.Limit()
+		c.TryAcquire(now.Add(time.Second))
+		if cut := c.Limit() < before; cut != tc.wantCut {
+			t.Errorf("quantile %v: limit %.1f -> %.1f, cut %v, want %v", tc.q, before, c.Limit(), cut, tc.wantCut)
+		}
+	}
+}

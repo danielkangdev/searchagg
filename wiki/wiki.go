@@ -18,6 +18,9 @@ type Article struct {
 	ID    int    `json:"id"`
 	Title string `json:"title"`
 	Text  string `json:"text"` // plain text
+	// Links holds the visible text of the article's links to other
+	// articles, as written: what readers type for those articles.
+	Links []string `json:"-"`
 }
 
 type page struct {
@@ -31,7 +34,11 @@ type page struct {
 // Read streams the pages of a dump and calls fn for each article: namespace
 // 0, not a redirect, with some text left after stripping. It stops at the
 // first error from fn.
-func Read(r io.Reader, fn func(Article) error) error {
+func Read(r io.Reader, fn func(Article) error) error { return ReadAll(r, fn, nil) }
+
+// ReadAll is Read that also calls redirect, if not nil, with the title of
+// each main-namespace redirect page (another name for an article).
+func ReadAll(r io.Reader, fn func(Article) error, redirect func(title string) error) error {
 	dec := xml.NewDecoder(r)
 	for {
 		tok, err := dec.Token()
@@ -49,14 +56,22 @@ func Read(r io.Reader, fn func(Article) error) error {
 		if err := dec.DecodeElement(&p, &se); err != nil {
 			return err
 		}
-		if p.NS != 0 || p.Redirect != nil {
+		if p.NS != 0 {
+			continue
+		}
+		if p.Redirect != nil || strings.HasPrefix(strings.ToUpper(strings.TrimSpace(p.Text)), "#REDIRECT") {
+			if redirect != nil {
+				if err := redirect(p.Title); err != nil {
+					return err
+				}
+			}
 			continue
 		}
 		text := Strip(p.Text)
-		if text == "" || strings.HasPrefix(strings.ToUpper(p.Text), "#REDIRECT") {
+		if text == "" {
 			continue
 		}
-		if err := fn(Article{ID: p.ID, Title: p.Title, Text: text}); err != nil {
+		if err := fn(Article{ID: p.ID, Title: p.Title, Text: text, Links: LinkTexts(p.Text)}); err != nil {
 			return err
 		}
 	}
@@ -75,6 +90,31 @@ var (
 	reSpaces   = regexp.MustCompile(`[ \t]+`)
 	reBlank    = regexp.MustCompile(`\n{3,}`)
 )
+
+var reLinkParts = regexp.MustCompile(`\[\[([^|\]]*)(?:\|([^\]]*))?\]\]`)
+
+// LinkTexts returns the visible text of the links to other articles in
+// wikitext: [[Target|text]] gives "text", [[Target]] gives "Target". Links
+// to files, categories and other namespaces or wikis are left out.
+func LinkTexts(s string) []string {
+	s = reComment.ReplaceAllString(s, "")
+	s = reFileLink.ReplaceAllString(s, "")
+	var out []string
+	for _, m := range reLinkParts.FindAllStringSubmatch(s, -1) {
+		target, text := m[1], m[2]
+		if strings.Contains(target, ":") {
+			continue
+		}
+		if text == "" {
+			text, _, _ = strings.Cut(target, "#")
+		}
+		text = strings.TrimSpace(reFormat.ReplaceAllString(text, ""))
+		if text != "" {
+			out = append(out, text)
+		}
+	}
+	return out
+}
 
 // Strip turns wikitext into plain text.
 func Strip(s string) string {
