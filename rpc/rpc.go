@@ -1,6 +1,7 @@
 // Package rpc is the aggregator's HTTP client for one shard replica.
 //
-// Protocol: GET /s?qh=<query hash>&rid=<request id>&k=<k>
+// Protocol: GET /s?qh=<query hash>&rid=<request id>&k=<k>[&q=<query>]
+// (a real shard searches q; a simulated one scores by the hash)
 // The absolute deadline travels in the X-Deadline header (unix nanos); the
 // server derives its own context from it, so the deadline holds even if a
 // cancellation is not delivered. Cancelling the client context closes the
@@ -17,6 +18,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	neturl "net/url"
 	"strconv"
 	"sync/atomic"
 	"time"
@@ -28,6 +30,7 @@ type Request struct {
 	QH  uint64
 	RID uint64
 	K   int
+	Q   string // query text, for a real index (package search); empty in the simulation
 }
 
 var (
@@ -69,6 +72,9 @@ func (r *Replica) CallMeta(ctx context.Context, req Request) (shard.Response, Me
 	var out shard.Response
 	var meta Meta
 	url := r.Base + "/s?qh=" + strconv.FormatUint(req.QH, 10) + "&rid=" + strconv.FormatUint(req.RID, 10) + "&k=" + strconv.Itoa(req.K)
+	if req.Q != "" {
+		url += "&q=" + neturl.QueryEscape(req.Q)
+	}
 	hr, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return out, meta, err

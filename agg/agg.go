@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"sync/atomic"
 	"time"
+	"unsafe"
 
 	"searchagg/admit"
 	"searchagg/coalesce"
@@ -63,12 +64,24 @@ type Config struct {
 	// NoOverloadFailover sends no failover after a replica rejects a request
 	// as overloaded.
 	NoOverloadFailover bool
+	// FailoverWithoutHedge keeps failover after an error when Hedge is off.
+	// Without it, Hedge = false sends no extra requests at all, which is the
+	// baseline of the simulated experiments.
+	FailoverWithoutHedge bool
+	// EjectFor takes a replica out of primary selection for this long after
+	// a transport failure (refused or reset connection); 0 = never.
+	EjectFor time.Duration
+	// Normalize, if set, rewrites a query before anything else sees it, so
+	// that queries with the same meaning share the coalescing and cache key.
+	Normalize func(q string) string
 }
 
 type Hit struct {
-	ID    uint64  `json:"id"`
-	Score float64 `json:"s"`
-	Shard int     `json:"shard"`
+	ID      uint64  `json:"id"`
+	Score   float64 `json:"s"`
+	Shard   int     `json:"shard"`
+	Title   string  `json:"title,omitempty"`
+	Snippet string  `json:"snippet,omitempty"`
 }
 
 // Result is shared between coalesced callers and must not be modified;
@@ -87,7 +100,13 @@ type Result struct {
 }
 
 func (r *Result) Snapshot() int64 { return r.snapshot }
-func (r *Result) Bytes() int      { return 24*len(r.Hits) + 8*len(r.Missing) + 96 }
+func (r *Result) Bytes() int {
+	n := 8*len(r.Missing) + 96
+	for _, h := range r.Hits {
+		n += int(unsafe.Sizeof(h)) + len(h.Title) + len(h.Snippet)
+	}
+	return n
+}
 
 func (r *Result) withRole(role string) *Result { c := *r; c.Role = role; return &c }
 
@@ -105,6 +124,7 @@ var ErrShed = errors.New("agg: overloaded, query shed")
 
 type Aggregator struct {
 	cfg     Config
+	rids    atomic.Uint64
 	clients []*hedge.ShardClient[rpc.Request, shard.Response]
 	HStats  *hedge.Stats
 	Admit   *admit.Controller // nil without admission control
@@ -131,7 +151,7 @@ func New(cfg Config) *Aggregator {
 	a.cache = coalesce.NewCache[*Result](cfg.StaleBytes, cfg.StaleTTL)
 
 	inst := hedge.NewBudget(cfg.InstanceRatio, cfg.InstanceBurst)
-	if !cfg.Hedge {
+	if !cfg.Hedge && !cfg.FailoverWithoutHedge {
 		inst = hedge.NewBudget(0, 0) // baseline: no extra requests at all
 	}
 	if cfg.Admission != nil {
@@ -180,6 +200,9 @@ func New(cfg Config) *Aggregator {
 				return func(r rpc.Request) int { return int(shard.Mix(r.RID^(s*0x9e3779b97f4a7c15)) % uint64(len(reps))) }
 			}(uint64(s)),
 		}
+		if cfg.EjectFor > 0 {
+			c.EjectFor, c.Eject = cfg.EjectFor, transportFailure
+		}
 		if cfg.NoOverloadFailover {
 			c.NoFailover = func(err error) bool { return errors.Is(err, rpc.ErrOverloaded) }
 		}
@@ -190,6 +213,14 @@ func New(cfg Config) *Aggregator {
 	}
 	a.registerMetrics()
 	return a
+}
+
+// transportFailure reports an error that says the replica cannot be reached,
+// as opposed to a reply (overloaded, server error) or our own deadline or
+// cancellation.
+func transportFailure(err error) bool {
+	return !errors.Is(err, rpc.ErrOverloaded) && !errors.Is(err, rpc.ErrServer) &&
+		!errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded)
 }
 
 // reporting passes the queueing delay a replica reports to admission control.
@@ -278,7 +309,7 @@ func (a *Aggregator) registerMetrics() {
 }
 
 // fanout queries every shard and merges the global top-K.
-func (a *Aggregator) fanout(ctx context.Context, qh, rid uint64) (*Result, error) {
+func (a *Aggregator) fanout(ctx context.Context, q string, qh, rid uint64) (*Result, error) {
 	start := time.Now()
 	if a.Admit != nil {
 		// Shed the whole query, before any RPC: rejecting it shard by shard
@@ -300,7 +331,7 @@ func (a *Aggregator) fanout(ctx context.Context, qh, rid uint64) (*Result, error
 	}
 	n := len(a.clients)
 	ch := make(chan sr, n)
-	req := rpc.Request{QH: qh, RID: rid, K: a.cfg.K}
+	req := rpc.Request{QH: qh, RID: rid, K: a.cfg.K, Q: q}
 	for s := range a.clients {
 		go func(s int) {
 			r, err := a.clients[s].Query(sctx, req)
@@ -320,12 +351,19 @@ func (a *Aggregator) fanout(ctx context.Context, qh, rid uint64) (*Result, error
 			continue
 		}
 		for _, h := range r.resp.Hits {
-			hits = append(hits, Hit{h.ID, h.Score, r.shard})
+			hits = append(hits, Hit{h.ID, h.Score, r.shard, h.Title, h.Snippet})
 		}
 	}
-	sort.Slice(hits, func(i, j int) bool { return hits[i].Score > hits[j].Score })
+	sort.Slice(hits, func(i, j int) bool {
+		if hits[i].Score != hits[j].Score {
+			return hits[i].Score > hits[j].Score
+		}
+		return hits[i].ID < hits[j].ID // same order as a single index
+	})
 	if len(hits) > a.cfg.K {
-		hits = hits[:a.cfg.K]
+		// A copy: a slice would keep every shard's discarded hits and their
+		// text in memory for as long as the result is cached.
+		hits = append([]Hit(nil), hits[:a.cfg.K]...)
 	}
 	sort.Ints(missing)
 	if extras > 0 {
@@ -341,6 +379,9 @@ func (a *Aggregator) fanout(ctx context.Context, qh, rid uint64) (*Result, error
 // Search answers one query. fresh=true marks a time-sensitive query that
 // must not be served from the stale cache.
 func (a *Aggregator) Search(ctx context.Context, q string, rid uint64, fresh bool) (*Result, error) {
+	if a.cfg.Normalize != nil {
+		q = a.cfg.Normalize(q)
+	}
 	if _, ok := ctx.Deadline(); !ok {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, a.cfg.DefaultDeadline)
@@ -355,12 +396,19 @@ func (a *Aggregator) Search(ctx context.Context, q string, rid uint64, fresh boo
 	return r, err
 }
 
+// NewRID returns a request ID for a request that came without one. Replicas
+// are chosen from the request ID, so a fixed one would send every such
+// query to the same replicas.
+func (a *Aggregator) NewRID() uint64 {
+	return shard.Mix(a.rids.Add(1) ^ uint64(time.Now().UnixNano()))
+}
+
 func (a *Aggregator) key(q string) string { return q + "|k=" + strconv.Itoa(a.cfg.K) }
 
 func (a *Aggregator) search(ctx context.Context, q string, rid uint64, fresh, mayRetry bool) (*Result, error) {
 	qh := shard.HashString(q)
 	if !a.cfg.Coalesce {
-		r, err := a.fanout(ctx, qh, rid)
+		r, err := a.fanout(ctx, q, qh, rid)
 		if err != nil {
 			return nil, err
 		}
@@ -371,7 +419,7 @@ func (a *Aggregator) search(ctx context.Context, q string, rid uint64, fresh, ma
 	c, leader, err := a.group.Join(key, func() (*Result, error) {
 		lctx, cancel := context.WithDeadline(context.WithoutCancel(ctx), dl)
 		defer cancel()
-		r, err := a.fanout(lctx, qh, rid)
+		r, err := a.fanout(lctx, q, qh, rid)
 		if err == nil && r.Complete {
 			a.cache.Put(key, r) // partial results are never cached
 		}
@@ -466,7 +514,7 @@ func (a *Aggregator) fallback(ctx context.Context, key, q string, qh, rid uint64
 	if a.direct.TryAcquire(units) {
 		defer a.direct.Release(units)
 		a.coal["direct"].Inc()
-		r, err := a.fanout(ctx, qh, rid)
+		r, err := a.fanout(ctx, q, qh, rid)
 		if err != nil {
 			return nil, err
 		}
@@ -532,7 +580,10 @@ func (a *Aggregator) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	q := r.URL.Query()
-	rid, _ := strconv.ParseUint(q.Get("rid"), 10, 64)
+	rid, err := strconv.ParseUint(q.Get("rid"), 10, 64)
+	if err != nil {
+		rid = a.NewRID()
+	}
 	res, err := a.Search(ctx, q.Get("q"), rid, q.Get("fresh") == "1")
 	a.latency.Observe(time.Since(start).Seconds())
 	w.Header().Set("Content-Type", "application/json")

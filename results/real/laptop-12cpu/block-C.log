@@ -1,0 +1,12 @@
+# 2026-12-20T08:19:16Z block C on laptop-12cpu: 4 shards x 2 replicas, client CPUs 8-11, deadline 300ms
+# 12 CPUs, 13th Gen Intel(R) Core(TM) i7-1365U
+# articles: 220392 from data/articles.jsonl
+== capacity-seed11 -seed 11 -phases 15s@400,15s@800,15s@1200,15s@1500,15s@1800,15s@2200
+ offered   sent  goodput complete%   part  stale   shed  error  p50ms   p99ms   pkept  sendlag   cpu  lag99 valid
+     400   5856    390.4    100.0%      0      0      0      0    2.0     6.2       -      1.3   27%    1.1 ok
+     800  11975    798.3    100.0%      0      0      0      0    2.7    15.4       -      1.6   45%    1.5 ok
+    1200  18095   1206.3    100.0%      0      0      0      0    3.9    52.1       -      2.1   63%    2.1 ok
+    1500  22543   1467.2     94.3%    939     38      0    168   19.9   307.3       -      7.7   85%    5.0 ok
+    1800  27017   1782.3     96.9%    598     40      0    157   72.6   283.1       -      6.8   88%    5.2 ok
+    2200  32957   1534.3     59.8%   5200    691      0   6037  234.5   390.9       -     19.9   94%    6.4 INVALID
+capacity_qps 1200

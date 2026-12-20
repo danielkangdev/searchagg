@@ -1,0 +1,13 @@
+# 2026-12-20T08:03:14Z block H1 on laptop-12cpu-4for-shards: 4 shards x 2 replicas, client CPUs 4-11, deadline 300ms
+# 12 CPUs, 13th Gen Intel(R) Core(TM) i7-1365U
+# articles: 220392 from data/articles.jsonl
+== hedge-false-seed1 -seed 1 -phases 30s@200,30s@360
+ offered   sent  goodput complete%   part  stale   shed  error  p50ms   p99ms   pkept  sendlag   cpu  lag99 valid
+     200   6078    202.6    100.0%      0      0      0      0    2.1     7.2       -      1.3    8%    1.1 ok
+     360  10964    365.5    100.0%      0      0      0      0    2.7    12.8       -      1.3   19%    1.2 ok
+capacity_qps 360
+== hedge-true-seed1 -seed 1 -phases 30s@200,30s@360
+ offered   sent  goodput complete%   part  stale   shed  error  p50ms   p99ms   pkept  sendlag   cpu  lag99 valid
+     200   6078    202.6    100.0%      0      0      0      0    2.3     7.8       -      1.3    9%    1.1 ok
+     360  10964    365.5    100.0%      0      0      0      0    2.7    75.2       -      1.4   24%    1.2 ok
+capacity_qps 360
