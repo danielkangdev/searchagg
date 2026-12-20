@@ -14,6 +14,7 @@ package search
 
 import (
 	"container/heap"
+	"context"
 	"encoding/gob"
 	"io"
 	"math"
@@ -167,6 +168,10 @@ func TermScore(idf float64, tf, docLen int, avgLen float64) float64 {
 }
 
 // QueryTerms are the distinct terms of a query, in order of first use.
+// NormalizeQuery rewrites a query to the terms that are searched, so that
+// "The Moon!" and "moon" are the same query.
+func NormalizeQuery(q string) string { return strings.Join(QueryTerms(q), " ") }
+
 func QueryTerms(q string) []string {
 	seen := map[string]bool{}
 	var out []string
@@ -182,8 +187,20 @@ func QueryTerms(q string) []string {
 // Search returns the k best documents for q. Ties go to the smaller id, so
 // the order is the same on every shard and in a single index.
 func (ix *Index) Search(q string, k int) []Hit {
+	hits, _ := ix.SearchContext(context.Background(), q, k)
+	return hits
+}
+
+// checkEvery is how many postings are scored between checks for
+// cancellation, so a query whose caller has gone (a hedge that lost, an
+// expired deadline) stops using the CPU.
+const checkEvery = 1024
+
+// SearchContext is Search that gives up with ctx.Err() once ctx is done.
+func (ix *Index) SearchContext(ctx context.Context, q string, k int) ([]Hit, error) {
 	qt := QueryTerms(q)
 	acc := map[int32]float64{}
+	n := 0
 	for _, t := range qt {
 		ps := ix.Postings[t]
 		if len(ps) == 0 {
@@ -191,6 +208,9 @@ func (ix *Index) Search(q string, k int) []Hit {
 		}
 		idf := IDF(ix.Stats.N, ix.Stats.DF[t])
 		for _, p := range ps {
+			if n++; n%checkEvery == 0 && ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
 			acc[p.Doc] += TermScore(idf, int(p.TF), ix.Docs[p.Doc].Len, ix.Stats.AvgLen)
 		}
 	}
@@ -210,7 +230,7 @@ func (ix *Index) Search(q string, k int) []Hit {
 		d := ix.Docs[c.doc]
 		hits[i] = Hit{ID: d.ID, Score: c.score, Title: d.Title, Snippet: Snippet(d.Text, qt)}
 	}
-	return hits
+	return hits, nil
 }
 
 type cand struct {
@@ -277,13 +297,16 @@ func Load(r io.Reader) (*Index, error) {
 }
 
 // Engine adapts the index to shard.Server.Engine.
-func (ix *Index) Engine() func(q string, k int) []shard.Hit {
-	return func(q string, k int) []shard.Hit {
-		hits := ix.Search(q, k)
+func (ix *Index) Engine() func(ctx context.Context, q string, k int) ([]shard.Hit, error) {
+	return func(ctx context.Context, q string, k int) ([]shard.Hit, error) {
+		hits, err := ix.SearchContext(ctx, q, k)
+		if err != nil {
+			return nil, err
+		}
 		out := make([]shard.Hit, len(hits))
 		for i, h := range hits {
 			out[i] = shard.Hit{ID: uint64(h.ID), Score: h.Score, Title: h.Title, Snippet: h.Snippet}
 		}
-		return out
+		return out, nil
 	}
 }

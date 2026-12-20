@@ -6,6 +6,8 @@ import (
 	"math/rand"
 	"net/http/httptest"
 	"os"
+	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -29,6 +31,9 @@ func fixtureDocs(t *testing.T) []search.Doc {
 	return docs
 }
 
+// replicaStats holds each test cluster's replica stats, shard-major.
+var replicaStats = map[*testing.T][]*shard.Stats{}
+
 // startCluster serves each shard of docs from two replicas over HTTP.
 func startCluster(t *testing.T, docs []search.Doc, shards int) ([][]string, []*httptest.Server) {
 	var addrs [][]string
@@ -36,8 +41,10 @@ func startCluster(t *testing.T, docs []search.Doc, shards int) ([][]string, []*h
 	for s, ix := range search.BuildShards(docs, shards) {
 		var reps []string
 		for r := 0; r < 2; r++ {
+			st := &shard.Stats{}
+			replicaStats[t] = append(replicaStats[t], st)
 			srv := httptest.NewServer(&shard.Server{Shard: s, Replica: r, Workers: 2, MaxConcurrency: 64,
-				CheckCancel: true, Stats: &shard.Stats{}, Engine: ix.Engine()})
+				CheckCancel: true, Stats: st, Engine: ix.Engine()})
 			t.Cleanup(srv.Close)
 			reps = append(reps, srv.URL)
 			all = append(all, srv)
@@ -148,5 +155,32 @@ func TestSearchPage(t *testing.T) {
 	}
 	if code, _ = get("/nothing"); code != 404 {
 		t.Fatalf("unknown path: %d", code)
+	}
+}
+
+// Queries that come without a request ID are spread over the replicas, and
+// queries that differ only in case, punctuation, repeats and stop words are
+// one query (one coalescing and cache key).
+func TestNoRIDSpreadsAndQueriesAreNormalized(t *testing.T) {
+	addrs, _ := startCluster(t, fixtureDocs(t), 1)
+	a := newAggregator(addrs, opts())
+	for i := 0; i < 40; i++ {
+		rec := httptest.NewRecorder()
+		a.ServeHTTP(rec, httptest.NewRequest("GET", "/search?q=moon+"+strconv.Itoa(i), nil))
+		if rec.Code != 200 {
+			t.Fatalf("%d: %s", rec.Code, rec.Body)
+		}
+	}
+	st := replicaStats[t]
+	if r0, r1 := st[0].Requests.Load(), st[1].Requests.Load(); r0 < 5 || r1 < 5 {
+		t.Fatalf("replica requests %d and %d: not spread", r0, r1)
+	}
+	r1, err1 := a.Search(context.Background(), "The Moon!", 1, true)
+	r2, err2 := a.Search(context.Background(), "moon", 2, true)
+	if err1 != nil || err2 != nil || len(r1.Hits) == 0 || !reflect.DeepEqual(r1.Hits, r2.Hits) {
+		t.Fatalf("normalized queries differ: %v %v\n%+v\n%+v", err1, err2, r1, r2)
+	}
+	if got := search.NormalizeQuery("The  MOON, the moon!"); got != "moon" {
+		t.Fatalf("NormalizeQuery: %q", got)
 	}
 }

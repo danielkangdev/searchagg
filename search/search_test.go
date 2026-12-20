@@ -2,6 +2,7 @@ package search
 
 import (
 	"bytes"
+	"context"
 	"math"
 	"math/rand"
 	"os"
@@ -141,21 +142,77 @@ func TestShardedEqualsSingle(t *testing.T) {
 			t.Fatalf("%d shards hold %d documents, want %d", n, count, len(docs))
 		}
 		for _, q := range queries(docs, rng, 100) {
-			var merged []Hit
-			for _, ix := range shards {
-				merged = append(merged, ix.Search(q, 10)...)
-			}
-			sort.Slice(merged, func(a, b int) bool {
-				if merged[a].Score != merged[b].Score {
-					return merged[a].Score > merged[b].Score
-				}
-				return merged[a].ID < merged[b].ID
-			})
-			if len(merged) > 10 {
-				merged = merged[:10]
-			}
-			same(t, q, merged, single.Search(q, 10))
+			same(t, q, merged(shards, q, 10), single.Search(q, 10))
 		}
+	}
+}
+
+// merged is what the aggregator does: each shard's top k, merged by score,
+// ties to the smaller ID.
+func merged(shards []*Index, q string, k int) []Hit {
+	var m []Hit
+	for _, ix := range shards {
+		m = append(m, ix.Search(q, k)...)
+	}
+	sort.Slice(m, func(a, b int) bool {
+		if m[a].Score != m[b].Score {
+			return m[a].Score > m[b].Score
+		}
+		return m[a].ID < m[b].ID
+	})
+	if len(m) > k {
+		m = m[:k]
+	}
+	return m
+}
+
+// Edge cases, single index and every shard count against the brute-force
+// scorer: exact ties (duplicate documents score the same and must come out
+// by ID), repeated and absent query terms, and fewer matches than k.
+func TestEdgeCases(t *testing.T) {
+	docs := []Doc{
+		{ID: 50, Title: "pie", Text: "red apple pie"},
+		{ID: 10, Title: "pie", Text: "red apple pie"}, // duplicate of 50: an exact tie
+		{ID: 30, Title: "pie", Text: "red apple pie"},
+		{ID: 20, Title: "d", Text: "green apple tart with apple sauce"},
+		{ID: 40, Title: "e", Text: "blue whale song"},
+		{ID: 60, Title: "f", Text: "red red red sky"},
+	}
+	docs = append(docs, random(9, 60)...)
+	for _, q := range []string{
+		"apple", "red apple", "apple apple apple", "Apple, RED!",
+		"zzzz apple", "zzzz", "the", "", "whale", "red pie tart sauce sky",
+	} {
+		for _, k := range []int{1, 2, 3, 10} {
+			want := bruteForce(docs, q, k)
+			same(t, q, Build(docs).Search(q, k), want)
+			for _, n := range []int{1, 2, 3, 7} {
+				same(t, q, merged(BuildShards(docs, n), q, k), want)
+			}
+		}
+	}
+	h := Build(docs).Search("red apple pie", 3)
+	if len(h) != 3 || h[0].ID != 10 || h[1].ID != 30 || h[2].ID != 50 {
+		t.Fatalf("tie not broken by ID: %+v", h)
+	}
+}
+
+// A cancelled search stops early with the context's error.
+func TestSearchContextCancelled(t *testing.T) {
+	ix := Build(random(1, 2000))
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	var terms []string // the most frequent terms: well over checkEvery postings
+	for t := range ix.Postings {
+		terms = append(terms, t)
+	}
+	sort.Slice(terms, func(a, b int) bool { return len(ix.Postings[terms[a]]) > len(ix.Postings[terms[b]]) })
+	q := strings.Join(terms[:5], " ")
+	if _, err := ix.SearchContext(ctx, q, 10); err != context.Canceled {
+		t.Fatalf("err %v, want context.Canceled", err)
+	}
+	if h, err := ix.SearchContext(context.Background(), q, 10); err != nil || len(h) != 10 {
+		t.Fatalf("%d hits, %v", len(h), err)
 	}
 }
 

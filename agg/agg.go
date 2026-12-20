@@ -66,6 +66,9 @@ type Config struct {
 	// EjectFor takes a replica out of primary selection for this long after
 	// a transport failure (refused or reset connection); 0 = never.
 	EjectFor time.Duration
+	// Normalize, if set, rewrites a query before anything else sees it, so
+	// that queries with the same meaning share the coalescing and cache key.
+	Normalize func(q string) string
 }
 
 type Hit struct {
@@ -116,6 +119,7 @@ var ErrShed = errors.New("agg: overloaded, query shed")
 
 type Aggregator struct {
 	cfg     Config
+	rids    atomic.Uint64
 	clients []*hedge.ShardClient[rpc.Request, shard.Response]
 	HStats  *hedge.Stats
 	Admit   *admit.Controller // nil without admission control
@@ -368,6 +372,9 @@ func (a *Aggregator) fanout(ctx context.Context, q string, qh, rid uint64) (*Res
 // Search answers one query. fresh=true marks a time-sensitive query that
 // must not be served from the stale cache.
 func (a *Aggregator) Search(ctx context.Context, q string, rid uint64, fresh bool) (*Result, error) {
+	if a.cfg.Normalize != nil {
+		q = a.cfg.Normalize(q)
+	}
 	if _, ok := ctx.Deadline(); !ok {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, a.cfg.DefaultDeadline)
@@ -380,6 +387,13 @@ func (a *Aggregator) Search(ctx context.Context, q string, rid uint64, fresh boo
 		}
 	}
 	return r, err
+}
+
+// NewRID returns a request ID for a request that came without one. Replicas
+// are chosen from the request ID, so a fixed one would send every such
+// query to the same replicas.
+func (a *Aggregator) NewRID() uint64 {
+	return shard.Mix(a.rids.Add(1) ^ uint64(time.Now().UnixNano()))
 }
 
 func (a *Aggregator) key(q string) string { return q + "|k=" + strconv.Itoa(a.cfg.K) }
@@ -559,7 +573,10 @@ func (a *Aggregator) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	q := r.URL.Query()
-	rid, _ := strconv.ParseUint(q.Get("rid"), 10, 64)
+	rid, err := strconv.ParseUint(q.Get("rid"), 10, 64)
+	if err != nil {
+		rid = a.NewRID()
+	}
 	res, err := a.Search(ctx, q.Get("q"), rid, q.Get("fresh") == "1")
 	a.latency.Observe(time.Since(start).Seconds())
 	w.Header().Set("Content-Type", "application/json")

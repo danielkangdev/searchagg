@@ -18,6 +18,7 @@ import (
 	"searchagg/admit"
 	"searchagg/agg"
 	"searchagg/rpc"
+	"searchagg/search"
 )
 
 type options struct {
@@ -80,6 +81,7 @@ func newAggregator(addrs [][]string, o options) *agg.Aggregator {
 		StaleTTL: 5 * time.Minute, StaleBytes: 32 << 20, DirectFetchRPCs: 128,
 		MinRetryBudget: o.Deadline / 4, RPCLimit: 8192,
 		Admission: adm, NoOverloadFailover: true, EjectFor: 2 * time.Second,
+		Normalize: search.NormalizeQuery,
 	})
 }
 

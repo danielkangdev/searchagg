@@ -82,7 +82,7 @@ func page(a *agg.Aggregator) http.Handler {
 		if d.Q != "" {
 			d.Searched = true
 			start := time.Now()
-			res, err := a.Search(r.Context(), d.Q, 0, false)
+			res, err := a.Search(r.Context(), d.Q, a.NewRID(), false)
 			d.Took = time.Since(start).Round(100 * time.Microsecond)
 			var ie *agg.IncompleteError
 			switch {

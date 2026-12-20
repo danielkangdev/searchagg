@@ -145,7 +145,7 @@ type Server struct {
 	// of the simulation: no simulated service time and no injected faults.
 	// The worker queue, the concurrency limit, deadlines and load reports
 	// work as before; the service time is the time the search takes.
-	Engine func(q string, k int) []Hit
+	Engine func(ctx context.Context, q string, k int) ([]Hit, error)
 
 	inflight  atomic.Int64
 	lastQueue atomic.Int64 // queueing delay of the last request that got a worker
@@ -329,8 +329,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "cancelled", http.StatusGatewayTimeout)
 			return
 		}
-		hits := s.Engine(q.Get("q"), k)
-		if ctx.Err() != nil { // the caller has gone; the work is wasted
+		hits, err := s.Engine(ctx, q.Get("q"), k)
+		if err != nil || ctx.Err() != nil { // the caller has gone; the work is wasted
 			s.Stats.Canceled.Add(1)
 			http.Error(w, "cancelled", http.StatusGatewayTimeout)
 			return
