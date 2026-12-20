@@ -1,0 +1,348 @@
+<mediawiki xmlns="http://www.mediawiki.org/xml/export-0.11/" version="0.11" xml:lang="en">
+  <siteinfo>
+    <sitename>Test fixture</sitename>
+  </siteinfo>
+  <page>
+    <title>Distributed computing</title>
+    <ns>0</ns>
+    <id>1</id>
+    <revision>
+      <id>1001</id>
+      <text bytes="338" xml:space="preserve">'''Distributed computing''' is the study of [[computer]] systems whose parts run on different machines and talk over a [[Computer network|network]]. The parts must agree on results even when some machines fail or messages arrive late.{{cite web|url=x}} A search engine is a common example: the index is split into shards on many machines.</text>
+    </revision>
+  </page>
+  <page>
+    <title>Search engine</title>
+    <ns>0</ns>
+    <id>2</id>
+    <revision>
+      <id>1002</id>
+      <text bytes="293" xml:space="preserve">A '''search engine''' finds documents that match a query. It builds an [[inverted index]] that maps each word to the documents that contain it, then ranks the matching documents. Ranking often uses [[BM25]], which rewards rare words and short documents.&lt;ref&gt;Robertson and Zaragoza, 2009.&lt;/ref&gt;</text>
+    </revision>
+  </page>
+  <page>
+    <title>Inverted index</title>
+    <ns>0</ns>
+    <id>3</id>
+    <revision>
+      <id>1003</id>
+      <text bytes="268" xml:space="preserve">An '''inverted index''' maps every word to a list of the documents that contain it, called a posting list. Each posting can store how often the word appears in the document. A search engine reads the posting lists of the query words instead of scanning every document.</text>
+    </revision>
+  </page>
+  <page>
+    <title>BM25</title>
+    <ns>0</ns>
+    <id>4</id>
+    <revision>
+      <id>1004</id>
+      <text bytes="330" xml:space="preserve">'''BM25''' (Best Matching 25) is a ranking function for [[search engine]]s. It scores a document for a query from the term frequency of each query word, the inverse document frequency of the word, and the length of the document compared to the average length. Two parameters, k1 and b, control saturation and length normalisation.</text>
+    </revision>
+  </page>
+  <page>
+    <title>Load balancing</title>
+    <ns>0</ns>
+    <id>5</id>
+    <revision>
+      <id>1005</id>
+      <text bytes="229" xml:space="preserve">'''Load balancing''' spreads work across several servers so that no single server is overloaded. Simple methods send requests in turn ([[round robin]]); others send each request to the server with the fewest requests in progress.</text>
+    </revision>
+  </page>
+  <page>
+    <title>Round robin</title>
+    <ns>0</ns>
+    <id>6</id>
+    <revision>
+      <id>1006</id>
+      <text bytes="206" xml:space="preserve">In computing, '''round robin''' gives each participant a turn in a fixed order. A load balancer that uses round robin sends the first request to the first server, the second to the second server, and so on.</text>
+    </revision>
+  </page>
+  <page>
+    <title>Replication</title>
+    <ns>0</ns>
+    <id>7</id>
+    <revision>
+      <id>1007</id>
+      <text bytes="256" xml:space="preserve">'''Replication''' keeps copies of the same data on several machines, called replicas. If one replica fails, another can answer. Replicas also share the read load. Keeping replicas consistent when data changes is a hard problem in [[distributed computing]].</text>
+    </revision>
+  </page>
+  <page>
+    <title>Shard (database)</title>
+    <ns>0</ns>
+    <id>8</id>
+    <revision>
+      <id>1008</id>
+      <text bytes="245" xml:space="preserve">A '''shard''' is a horizontal part of a database or index. Each shard holds a subset of the rows or documents. A query that needs all the data must be sent to every shard, and the answers must be merged. This is called scatter-gather or fan-out.</text>
+    </revision>
+  </page>
+  <page>
+    <title>Tail latency</title>
+    <ns>0</ns>
+    <id>9</id>
+    <revision>
+      <id>1009</id>
+      <text bytes="294" xml:space="preserve">'''Tail latency''' is the time taken by the slowest requests, for example the 99th percentile. When one request fans out to many servers, it must wait for the slowest of them, so rare slow servers make many requests slow. Hedged requests send a second copy of a slow request to another replica.</text>
+    </revision>
+  </page>
+  <page>
+    <title>Overload (computing)</title>
+    <ns>0</ns>
+    <id>10</id>
+    <revision>
+      <id>1010</id>
+      <text bytes="332" xml:space="preserve">A system is '''overloaded''' when more work arrives than it can finish. Queues grow, requests wait longer, and many time out before they are served. Work spent on requests that time out is wasted, so useful throughput, called goodput, can fall far below capacity. Admission control rejects some requests early to keep the rest fast.</text>
+    </revision>
+  </page>
+  <page>
+    <title>Admission control</title>
+    <ns>0</ns>
+    <id>11</id>
+    <revision>
+      <id>1011</id>
+      <text bytes="252" xml:space="preserve">'''Admission control''' decides whether to accept a new request. When a service is overloaded it is better to reject some requests quickly than to accept all of them and answer none in time. Many systems measure queueing delay to decide when to reject.</text>
+    </revision>
+  </page>
+  <page>
+    <title>Python (programming language)</title>
+    <ns>0</ns>
+    <id>12</id>
+    <revision>
+      <id>1012</id>
+      <text bytes="196" xml:space="preserve">'''Python''' is a high-level [[programming language]] created by Guido van Rossum and first released in 1991. It is known for readable code and is used for web servers, data science and scripting.</text>
+    </revision>
+  </page>
+  <page>
+    <title>Go (programming language)</title>
+    <ns>0</ns>
+    <id>13</id>
+    <revision>
+      <id>1013</id>
+      <text bytes="236" xml:space="preserve">'''Go''' is a programming language designed at Google by Robert Griesemer, Rob Pike and Ken Thompson. It was announced in 2009. Go has goroutines and channels for concurrent programs, and a standard library that includes an HTTP server.</text>
+    </revision>
+  </page>
+  <page>
+    <title>Programming language</title>
+    <ns>0</ns>
+    <id>14</id>
+    <revision>
+      <id>1014</id>
+      <text bytes="197" xml:space="preserve">A '''programming language''' is a formal language used to write instructions for a computer. Examples include [[Python (programming language)|Python]], [[Go (programming language)|Go]], C and Java.</text>
+    </revision>
+  </page>
+  <page>
+    <title>Computer</title>
+    <ns>0</ns>
+    <id>15</id>
+    <revision>
+      <id>1015</id>
+      <text bytes="186" xml:space="preserve">A '''computer''' is a machine that follows instructions to process data. Modern computers have a processor, memory and storage, and can be connected to other computers through a network.</text>
+    </revision>
+  </page>
+  <page>
+    <title>Computer network</title>
+    <ns>0</ns>
+    <id>16</id>
+    <revision>
+      <id>1016</id>
+      <text bytes="169" xml:space="preserve">A '''computer network''' connects computers so that they can exchange data. The [[Internet]] is the largest computer network. Data travels in small units called packets.</text>
+    </revision>
+  </page>
+  <page>
+    <title>Internet</title>
+    <ns>0</ns>
+    <id>17</id>
+    <revision>
+      <id>1017</id>
+      <text bytes="211" xml:space="preserve">The '''Internet''' is a global system of connected computer networks. It carries the World Wide Web, email and many other services. Its development began in the 1960s with research networks in the United States.</text>
+    </revision>
+  </page>
+  <page>
+    <title>Wikipedia</title>
+    <ns>0</ns>
+    <id>18</id>
+    <revision>
+      <id>1018</id>
+      <text bytes="257" xml:space="preserve">'''Wikipedia''' is a free online encyclopedia written by volunteers. Anyone can edit most of its articles. The Simple English Wikipedia uses shorter sentences and easier words. Its text is available under the Creative Commons Attribution-ShareAlike licence.</text>
+    </revision>
+  </page>
+  <page>
+    <title>Encyclopedia</title>
+    <ns>0</ns>
+    <id>19</id>
+    <revision>
+      <id>1019</id>
+      <text bytes="176" xml:space="preserve">An '''encyclopedia''' is a book or set of books with articles about many subjects. Articles are usually arranged in alphabetical order. [[Wikipedia]] is an online encyclopedia.</text>
+    </revision>
+  </page>
+  <page>
+    <title>Moon</title>
+    <ns>0</ns>
+    <id>20</id>
+    <revision>
+      <id>1020</id>
+      <text bytes="228" xml:space="preserve">The '''Moon''' is the natural satellite of the [[Earth]]. It is about 384,000 kilometres away and takes about 27 days to orbit the Earth. The same side of the Moon always faces the Earth. People first walked on the Moon in 1969.</text>
+    </revision>
+  </page>
+  <page>
+    <title>Earth</title>
+    <ns>0</ns>
+    <id>21</id>
+    <revision>
+      <id>1021</id>
+      <text bytes="188" xml:space="preserve">'''Earth''' is the third planet from the [[Sun]] and the only planet known to have life. About 71 percent of its surface is covered by water. Earth has one natural satellite, the [[Moon]].</text>
+    </revision>
+  </page>
+  <page>
+    <title>Sun</title>
+    <ns>0</ns>
+    <id>22</id>
+    <revision>
+      <id>1022</id>
+      <text bytes="182" xml:space="preserve">The '''Sun''' is the star at the centre of the Solar System. It is a ball of hot gas, mostly hydrogen and helium. Light from the Sun takes about eight minutes to reach the [[Earth]].</text>
+    </revision>
+  </page>
+  <page>
+    <title>Mars</title>
+    <ns>0</ns>
+    <id>23</id>
+    <revision>
+      <id>1023</id>
+      <text bytes="202" xml:space="preserve">'''Mars''' is the fourth planet from the [[Sun]]. It is called the red planet because of iron oxide on its surface. Mars has two small moons, Phobos and Deimos. Several robots have explored its surface.</text>
+    </revision>
+  </page>
+  <page>
+    <title>Jupiter</title>
+    <ns>0</ns>
+    <id>24</id>
+    <revision>
+      <id>1024</id>
+      <text bytes="170" xml:space="preserve">'''Jupiter''' is the largest planet in the Solar System and the fifth planet from the [[Sun]]. It is a gas giant with a Great Red Spot, a storm larger than the [[Earth]].</text>
+    </revision>
+  </page>
+  <page>
+    <title>Water</title>
+    <ns>0</ns>
+    <id>25</id>
+    <revision>
+      <id>1025</id>
+      <text bytes="261" xml:space="preserve">'''Water''' is a chemical made of hydrogen and oxygen. At room temperature it is a liquid. Water covers most of the surface of the [[Earth]] and is needed by all known forms of life. It freezes at 0 degrees Celsius and boils at 100 degrees Celsius at sea level.</text>
+    </revision>
+  </page>
+  <page>
+    <title>Coffee</title>
+    <ns>0</ns>
+    <id>26</id>
+    <revision>
+      <id>1026</id>
+      <text bytes="239" xml:space="preserve">'''Coffee''' is a drink made from roasted coffee beans. It contains caffeine. Coffee plants grow in tropical countries such as Brazil, Vietnam and Ethiopia. Espresso is a strong coffee made by forcing hot water through finely ground beans.</text>
+    </revision>
+  </page>
+  <page>
+    <title>Tea</title>
+    <ns>0</ns>
+    <id>27</id>
+    <revision>
+      <id>1027</id>
+      <text bytes="224" xml:space="preserve">'''Tea''' is a drink made by pouring hot [[water]] over the dried leaves of the tea plant. It is popular in China, India and the United Kingdom. Green tea and black tea come from the same plant but are processed differently.</text>
+    </revision>
+  </page>
+  <page>
+    <title>Bicycle</title>
+    <ns>0</ns>
+    <id>28</id>
+    <revision>
+      <id>1028</id>
+      <text bytes="195" xml:space="preserve">A '''bicycle''' is a vehicle with two wheels that a person moves by pushing pedals. Bicycles are used for travel, sport and exercise. The first bicycles with pedals were made in the 19th century.</text>
+    </revision>
+  </page>
+  <page>
+    <title>Train</title>
+    <ns>0</ns>
+    <id>29</id>
+    <revision>
+      <id>1029</id>
+      <text bytes="201" xml:space="preserve">A '''train''' is a line of railway vehicles that move together on tracks. Trains carry passengers and goods. High-speed trains in Japan, France and China can travel faster than 300 kilometres per hour.</text>
+    </revision>
+  </page>
+  <page>
+    <title>Piano</title>
+    <ns>0</ns>
+    <id>30</id>
+    <revision>
+      <id>1030</id>
+      <text bytes="211" xml:space="preserve">The '''piano''' is a musical instrument played with a keyboard. Pressing a key makes a small hammer strike a string. Most pianos have 88 keys. Famous composers for the piano include Mozart, Beethoven and Chopin.</text>
+    </revision>
+  </page>
+  <page>
+    <title>Guitar</title>
+    <ns>0</ns>
+    <id>31</id>
+    <revision>
+      <id>1031</id>
+      <text bytes="155" xml:space="preserve">The '''guitar''' is a musical instrument with strings, usually six. The player plucks or strums the strings. Electric guitars use pickups and an amplifier.</text>
+    </revision>
+  </page>
+  <page>
+    <title>Football</title>
+    <ns>0</ns>
+    <id>32</id>
+    <revision>
+      <id>1032</id>
+      <text bytes="209" xml:space="preserve">'''Football''', also called soccer, is a team sport played with a ball between two teams of eleven players. Players try to kick the ball into the other team's goal. The FIFA World Cup is held every four years.</text>
+    </revision>
+  </page>
+  <page>
+    <title>Chess</title>
+    <ns>0</ns>
+    <id>33</id>
+    <revision>
+      <id>1033</id>
+      <text bytes="252" xml:space="preserve">'''Chess''' is a board game for two players. Each player has sixteen pieces: a king, a queen, two rooks, two bishops, two knights and eight pawns. The goal is to checkmate the other player's king. Computer programs now play chess better than any human.</text>
+    </revision>
+  </page>
+  <page>
+    <title>Photosynthesis</title>
+    <ns>0</ns>
+    <id>34</id>
+    <revision>
+      <id>1034</id>
+      <text bytes="215" xml:space="preserve">'''Photosynthesis''' is the process plants use to make food from light. Plants take in carbon dioxide and [[water]] and, using energy from the [[Sun]], make sugar and release oxygen. It happens mostly in the leaves.</text>
+    </revision>
+  </page>
+  <page>
+    <title>Volcano</title>
+    <ns>0</ns>
+    <id>35</id>
+    <revision>
+      <id>1035</id>
+      <text bytes="256" xml:space="preserve">A '''volcano''' is an opening in the surface of a planet where molten rock, called lava, comes out. Volcanoes can erupt explosively. Mount Fuji in Japan and Mount Etna in Italy are well-known volcanoes. [[Mars]] has the largest known volcano, Olympus Mons.</text>
+    </revision>
+  </page>
+  <page>
+    <title>Hash function</title>
+    <ns>0</ns>
+    <id>36</id>
+    <revision>
+      <id>1036</id>
+      <text bytes="202" xml:space="preserve">A '''hash function''' maps data of any size to a value of fixed size. Hash tables use hash functions to find data quickly. Distributed systems use hashing to decide which shard or server stores an item.</text>
+    </revision>
+  </page>
+  <page>
+    <title>Soccer</title>
+    <ns>0</ns>
+    <id>900</id>
+    <redirect title="Football" />
+    <revision>
+      <id>1900</id>
+      <text xml:space="preserve">#REDIRECT [[Football]]</text>
+    </revision>
+  </page>
+  <page>
+    <title>Talk:Moon</title>
+    <ns>1</ns>
+    <id>901</id>
+    <revision>
+      <id>1901</id>
+      <text xml:space="preserve">Discussion page, not an article.</text>
+    </revision>
+  </page>
+</mediawiki>
