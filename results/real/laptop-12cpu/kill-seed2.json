@@ -1,0 +1,76 @@
+{
+  "capacity_frac": 0.99,
+  "capacity_qps": 0,
+  "client_cpus": "8-11",
+  "deadline_ms": 300,
+  "empty_queries": false,
+  "events": "20s=kill $(cat data/real/searchd-1-0.pid); 40s=kill $(cat data/real/searchd-1-1.pid)",
+  "label": "laptop-12cpu",
+  "per_phase": [
+    {
+      "offered_qps": 1260,
+      "sent": 25261,
+      "outcomes": {
+        "complete": 23684,
+        "partial": 39,
+        "shed": 934,
+        "stale": 604
+      },
+      "goodput_qps": 1186.15,
+      "complete_in_deadline_qps": 1184.2,
+      "complete_in_deadline_frac": 0.9375717509203911,
+      "P50": 17.64243,
+      "P99": 165.336709,
+      "send_lag_p99_ms": 7.09203,
+      "client_cpu_max": 0.7204301075268817,
+      "sleep_lag_p99_ms": 5.779189,
+      "valid": true,
+      "partial_topk_kept": 0.7649572649572648
+    },
+    {
+      "offered_qps": 1260,
+      "sent": 25298,
+      "outcomes": {
+        "complete": 20697,
+        "error": 127,
+        "partial": 779,
+        "shed": 404,
+        "stale": 3291
+      },
+      "goodput_qps": 1063.35,
+      "complete_in_deadline_qps": 1032.45,
+      "complete_in_deadline_frac": 0.8162305320578702,
+      "P50": 90.618861,
+      "P99": 299.756965,
+      "send_lag_p99_ms": 7.304183,
+      "client_cpu_max": 0.6867469879518072,
+      "sleep_lag_p99_ms": 5.862629,
+      "valid": true,
+      "partial_topk_kept": 0.7557455630947287
+    },
+    {
+      "offered_qps": 1260,
+      "sent": 25074,
+      "outcomes": {
+        "complete": 1,
+        "partial": 24997,
+        "shed": 5,
+        "stale": 71
+      },
+      "goodput_qps": 1249.9,
+      "complete_in_deadline_qps": 0.05,
+      "complete_in_deadline_frac": 0.00003988194942968812,
+      "P50": 4.752975,
+      "P99": 173.826082,
+      "send_lag_p99_ms": 5.817063,
+      "client_cpu_max": 0.7733333333333333,
+      "sleep_lag_p99_ms": 4.85703,
+      "valid": true,
+      "partial_topk_kept": 0.7542417153550375
+    }
+  ],
+  "phases": "20s@1260,20s@1260,20s@1260",
+  "seed": 2,
+  "time": "2026-12-20T07:24:11Z",
+  "url": "http://127.0.0.1:8080"
+}

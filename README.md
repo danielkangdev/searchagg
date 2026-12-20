@@ -1,29 +1,24 @@
-# SearchAgg: a small sharded search engine and its aggregator
+# SearchAgg
+
+**A sharded search engine in Go that keeps answering when its machines are slow, overloaded or gone.**
 
 [![CI](https://github.com/danielkangdev/searchagg/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/danielkangdev/searchagg/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![Go 1.24](https://img.shields.io/badge/Go-1.24-00ADD8?logo=go&logoColor=white)](go.mod)
-[![Standard library only](https://img.shields.io/badge/dependencies-none-brightgreen?logo=go&logoColor=white)](go.mod)
-![Prometheus format](https://img.shields.io/badge/metrics-Prometheus%20format-E6522C?logo=prometheus&logoColor=white)
 
-A search engine over Simple English Wikipedia, written in Go with the
-standard library only (Go 1.24.7 or later, as `go.mod` requires):
+![The search demo: a healthy query; one slow copy, whose shard is asked again; one stopped copy, replaced by the other; a whole shard stopped, with the missing results named; and the repaired cluster](docs/img/break-it.gif)
 
-- its own inverted index with BM25 ranking, titles and snippets (`search/`);
-- shards as separate processes, each with replicas (`cmd/searchd`), indexed
-  with global statistics so that the sharded answer equals a single index;
-- an aggregator (`cmd/searchagg`) that fans each query out to every shard,
-  hedges slow replicas, fails over from dead ones, returns partial results
-  when a shard is missing, and sheds queries under overload (`agg/`,
-  `hedge/`, `admit/`), with a plain search page and Prometheus metrics;
-- an open-loop load test with real queries against real processes
-  (`cmd/realload`, `scripts/real-load.sh`).
+*The whole cluster compiled to WebAssembly. Break it yourself: [danielkangdev.github.io](https://danielkangdev.github.io/#search).*
 
-The aggregator was first built and measured against a simulated cluster.
-Those experiments are kept below, under [Simulated experiments](#simulated-experiments),
-and are separate from the real engine: none of their numbers describe it.
+| 220,392 Wikipedia articles, one 12-CPU laptop | Result | Compared with |
+| --- | --- | --- |
+| Highest load with 99% complete answers in 300 ms | **1,800 queries/s** (median 45 ms; 6.7 ms at 1,200/s) | 3,000/s with empty queries |
+| Complete answers at twice the capacity | **66-70%** with admission control | 20-55% without |
+| Errors at twice the capacity | **at most 14** of 48,000 | 11,609-24,113 without |
+| Complete answers after one copy is killed | **98-100%** | 99.6-100% before |
 
-How a query travels and what each file does: [docs/WALKTHROUGH.md](docs/WALKTHROUGH.md).
+Nothing is simulated in these runs. Ranges are three seeds. The last three rows use half the CPUs for the shards (capacity 800 queries/s), so that the load generator keeps up. Conditions and what did not work are under [Real load test](#real-load-test).
+
+The index, the BM25 ranking, hedging, failover, partial answers and admission control are written from scratch with the Go standard library. How a query travels and what each file does: [docs/WALKTHROUGH.md](docs/WALKTHROUGH.md).
 
 ## Try it
 
@@ -90,17 +85,47 @@ killed at 70% of the capacity, `KQ` the same with admission control on the
 largest replica delay instead of the median. Settings are tuned on seed 11
 only; seeds 1-3 are for reporting.
 
-**Measured so far: nothing on the real data.** The only runs are a check on
-a 4-CPU cloud container with the 36-article fixture
-(`results/real/cloud-4cpu-check/`), which shows that every block runs; the
-fixture never saturates the cluster, so its numbers say nothing about
-performance. The measurements are planned on a 12-CPU laptop. Open
-questions they are meant to answer: whether hedging helps when a slow query
-is slow on every replica; whether admission control, tuned on the
-simulation's 120 ms service times, helps with millisecond searches; and
-whether the median replica delay misses one overloaded shard after a
-replica dies (a unit test shows that it does in principle;
-`admit/admit_test.go`).
+### Results
+
+Compare numbers only within one set. Logs and JSON are in
+`results/real/laptop-12cpu/` (8 CPUs for the shards, 4 for the aggregator and
+load generator) and `results/real/laptop-12cpu-4for-shards/` (4 and 8).
+December 2026, Docker on Windows 11.
+
+**Capacity** is 1,800 queries/s with 8 shard CPUs (99.7% complete, p99 186 ms)
+and 800 with 4. One step of the 4-CPU ramp, 600 queries/s, reached only 94.3%
+while 800 reached 99.9%: the laptop is not a quiet machine.
+
+**Overload**, 30 s at 1,600 queries/s, twice the capacity. Counts of about
+48,000 queries; "cached" is an older answer served instead of an error.
+
+| Seed | Admission control | Complete | Partial | Cached | Refused | Errors | Median |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | off | 20.2% | 13,221 | 1,028 | 0 | 24,113 | 284 ms |
+| 1 | on | 70.4% | 881 | 9,231 | 4,133 | 0 | 103 ms |
+| 2 | off | 28.3% | 16,952 | 1,022 | 0 | 16,451 | 285 ms |
+| 2 | on | 65.8% | 782 | 10,851 | 4,815 | 11 | 106 ms |
+| 3 | off | 54.9% | 9,342 | 694 | 0 | 11,609 | 131 ms |
+| 3 | on | 69.1% | 754 | 9,907 | 4,174 | 14 | 106 ms |
+
+**Killed processes**, at 70% of the capacity. With one copy of a shard dead,
+100%, 99.5% and 98.0% of answers were complete. With both dead, the answers
+were partial and kept 76% of the true top ten on average.
+
+**Hedging showed no consistent benefit.** At 90% of the capacity it moved p99
+from 154 to 20 ms, from 111 to 81 ms and from 76 to 146 ms on the three seeds.
+The large gain in the simulated experiments below came from injected slow
+replicas, which these runs do not have.
+
+**Runs that do not count.** With 8 CPUs for the shards, the load generator
+could not keep its schedule at 3,600 queries/s, so the overload runs of that
+set are marked invalid. That is why the second set exists. `KQ` was not run.
+
+**Ranking.** A title match adds to the score. Its weight was chosen on half of
+Wikipedia's redirects ("JFK" should lead to John F. Kennedy). On 5,000 from
+the other half, the right article came first 48.2% of the time, against 44.0%
+without it (`cmd/evalsearch`). There is no notion of popularity: "albert
+einstein" ranks a square named after him above the man.
 
 ## Layout
 
