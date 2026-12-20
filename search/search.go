@@ -6,7 +6,10 @@
 // a posting list of (document, term frequency), in document order.
 //
 // Scores use collection statistics (number of documents, average length,
-// document frequency per term). An index built for one shard of a larger
+// document frequency per term). A document's score is the BM25 score of its
+// title and text together plus TitleWeight times the BM25 score of its title
+// alone, so that the article named by a query ranks above articles that
+// mention it. An index built for one shard of a larger
 // collection carries the statistics of the whole collection, so a document
 // gets the same score on its shard as in a single index of everything, and
 // the merged top-k of all shards equals the top-k of that single index.
@@ -21,6 +24,7 @@ import (
 	"sort"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"searchagg/shard"
 )
@@ -30,6 +34,10 @@ const (
 	K1 = 1.2
 	B  = 0.75
 )
+
+// TitleWeight is the weight of the title's own BM25 score. It was chosen with
+// cmd/evalsearch on one half of Simple English Wikipedia's redirects.
+var TitleWeight = 1.0
 
 // SnippetSource is how much of a document's text is kept for snippets.
 const SnippetSource = 2000
@@ -62,23 +70,26 @@ type Doc struct {
 }
 
 type Posting struct {
-	Doc int32  // position in Index.Docs
-	TF  uint32 // occurrences of the term in the document
+	Doc     int32  // position in Index.Docs
+	TF      uint16 // occurrences of the term in title + text, at most 65535
+	TitleTF uint16 // occurrences in the title
 }
 
 type DocInfo struct {
 	ID    int
 	Title string
 	Len   int    // terms in title + text
-	Text  string // the first SnippetSource bytes, for snippets
+	TLen  int    // terms in title
+	Text  string // the first SnippetSource bytes or a little less, for snippets
 }
 
 // Stats are collection statistics. DF holds every term of this index's
 // vocabulary; terms it lacks match nothing here, so their DF is not needed.
 type Stats struct {
-	N      int
-	AvgLen float64
-	DF     map[string]int
+	N       int
+	AvgLen  float64
+	AvgTLen float64 // average title length
+	DF      map[string]int
 }
 
 type Index struct {
@@ -101,18 +112,26 @@ func build(docs []Doc) *Index {
 	ix := &Index{Postings: map[string][]Posting{}}
 	for i, d := range docs {
 		ts := terms(d)
-		tf := map[string]uint32{}
+		title := Tokenize(d.Title)
+		tf, ttf := map[string]int{}, map[string]int{}
 		for _, t := range ts {
 			tf[t]++
 		}
+		for _, t := range title {
+			ttf[t]++
+		}
 		for t, n := range tf {
-			ix.Postings[t] = append(ix.Postings[t], Posting{int32(i), n})
+			ix.Postings[t] = append(ix.Postings[t], Posting{int32(i), uint16(min(n, math.MaxUint16)), uint16(min(ttf[t], math.MaxUint16))})
 		}
 		text := d.Text
 		if len(text) > SnippetSource {
-			text = text[:SnippetSource]
+			cut := SnippetSource
+			for cut > 0 && !utf8.RuneStart(text[cut]) {
+				cut-- // do not split a character
+			}
+			text = text[:cut]
 		}
-		ix.Docs = append(ix.Docs, DocInfo{d.ID, d.Title, len(ts), text})
+		ix.Docs = append(ix.Docs, DocInfo{d.ID, d.Title, len(ts), len(title), text})
 	}
 	return ix
 }
@@ -133,7 +152,7 @@ func BuildShards(docs []Doc, n int) []*Index {
 	}
 	out := make([]*Index, n)
 	df := map[string]int{}
-	total := 0
+	total, totalTitle := 0, 0
 	for s := range parts {
 		out[s] = build(parts[s])
 		for t, ps := range out[s].Postings {
@@ -141,14 +160,16 @@ func BuildShards(docs []Doc, n int) []*Index {
 		}
 		for _, d := range out[s].Docs {
 			total += d.Len
+			totalTitle += d.TLen
 		}
 	}
-	avg := 0.0
+	avg, avgTitle := 0.0, 0.0
 	if len(docs) > 0 {
 		avg = float64(total) / float64(len(docs))
+		avgTitle = float64(totalTitle) / float64(len(docs))
 	}
 	for _, ix := range out {
-		ix.Stats = Stats{N: len(docs), AvgLen: avg, DF: make(map[string]int, len(ix.Postings))}
+		ix.Stats = Stats{N: len(docs), AvgLen: avg, AvgTLen: avgTitle, DF: make(map[string]int, len(ix.Postings))}
 		for t := range ix.Postings {
 			ix.Stats.DF[t] = df[t]
 		}
@@ -167,11 +188,11 @@ func TermScore(idf float64, tf, docLen int, avgLen float64) float64 {
 	return idf * f * (K1 + 1) / (f + K1*(1-B+B*float64(docLen)/avgLen))
 }
 
-// QueryTerms are the distinct terms of a query, in order of first use.
 // NormalizeQuery rewrites a query to the terms that are searched, so that
 // "The Moon!" and "moon" are the same query.
 func NormalizeQuery(q string) string { return strings.Join(QueryTerms(q), " ") }
 
+// QueryTerms are the distinct terms of a query, in order of first use.
 func QueryTerms(q string) []string {
 	seen := map[string]bool{}
 	var out []string
@@ -191,13 +212,16 @@ func (ix *Index) Search(q string, k int) []Hit {
 	return hits
 }
 
-// checkEvery is how many postings are scored between checks for
-// cancellation, so a query whose caller has gone (a hedge that lost, an
+// checkEvery is how many postings (or candidates) are handled between checks
+// for cancellation, so a query whose caller has gone (a hedge that lost, an
 // expired deadline) stops using the CPU.
 const checkEvery = 1024
 
 // SearchContext is Search that gives up with ctx.Err() once ctx is done.
 func (ix *Index) SearchContext(ctx context.Context, q string, k int) ([]Hit, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	qt := QueryTerms(q)
 	acc := map[int32]float64{}
 	n := 0
@@ -211,11 +235,19 @@ func (ix *Index) SearchContext(ctx context.Context, q string, k int) ([]Hit, err
 			if n++; n%checkEvery == 0 && ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
-			acc[p.Doc] += TermScore(idf, int(p.TF), ix.Docs[p.Doc].Len, ix.Stats.AvgLen)
+			d := &ix.Docs[p.Doc]
+			s := TermScore(idf, int(p.TF), d.Len, ix.Stats.AvgLen)
+			if p.TitleTF > 0 {
+				s += TitleWeight * TermScore(idf, int(p.TitleTF), d.TLen, ix.Stats.AvgTLen)
+			}
+			acc[p.Doc] += s
 		}
 	}
 	h := &topK{ix: ix}
 	for d, s := range acc {
+		if n++; n%checkEvery == 0 && ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		c := cand{d, s}
 		if h.Len() < k {
 			heap.Push(h, c)

@@ -3,12 +3,14 @@ package search
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"math"
 	"math/rand"
 	"os"
 	"sort"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"searchagg/wiki"
 )
@@ -45,7 +47,8 @@ func random(seed int64, n int) []Doc {
 func bruteForce(docs []Doc, q string, k int) []Hit {
 	total := 0
 	var tfs []map[string]int
-	var lens []int
+	var lens, tlens []int
+	totalTitle := 0
 	for _, d := range docs {
 		ts := Tokenize(d.Title + " " + d.Text)
 		tf := map[string]int{}
@@ -55,8 +58,11 @@ func bruteForce(docs []Doc, q string, k int) []Hit {
 		tfs = append(tfs, tf)
 		lens = append(lens, len(ts))
 		total += len(ts)
+		tlens = append(tlens, len(Tokenize(d.Title)))
+		totalTitle += tlens[len(tlens)-1]
 	}
 	avg := float64(total) / float64(len(docs))
+	avgTitle := float64(totalTitle) / float64(len(docs))
 	var hits []Hit
 	for i, d := range docs {
 		s, match := 0.0, false
@@ -70,6 +76,15 @@ func bruteForce(docs []Doc, q string, k int) []Hit {
 			if tfs[i][t] > 0 {
 				match = true
 				s += TermScore(IDF(len(docs), df), tfs[i][t], lens[i], avg)
+				inTitle := 0
+				for _, x := range Tokenize(d.Title) {
+					if x == t {
+						inTitle++
+					}
+				}
+				if inTitle > 0 {
+					s += TitleWeight * TermScore(IDF(len(docs), df), inTitle, tlens[i], avgTitle)
+				}
 			}
 		}
 		if match {
@@ -213,6 +228,44 @@ func TestSearchContextCancelled(t *testing.T) {
 	}
 	if h, err := ix.SearchContext(context.Background(), q, 10); err != nil || len(h) != 10 {
 		t.Fatalf("%d hits, %v", len(h), err)
+	}
+}
+
+// Also without a full check interval of postings.
+func TestCancelledBeforeStart(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := Build(random(1, 20)).SearchContext(ctx, "pie", 10); err != context.Canceled {
+		t.Fatalf("err %v, want context.Canceled", err)
+	}
+}
+
+// The article a query names ranks above a short article that repeats the
+// name, although the named one is long.
+// A long article about a person must rank above a short one that only names
+// them, which it does not on BM25 over the whole text alone.
+func TestTitleMatchRanksFirst(t *testing.T) {
+	var docs []Doc
+	for i := 0; i < 100; i++ { // the rest of the collection, about as long as the article
+		docs = append(docs, Doc{ID: 10 + i, Title: fmt.Sprint("Place ", i), Text: strings.Repeat("A town in the north with a river and an old market. ", 6)})
+	}
+	ix := Build(append(docs,
+		Doc{ID: 1, Title: "Ada Lovelace", Text: "Ada Lovelace wrote programs. " + strings.Repeat("She studied mathematics and wrote long notes about engines. ", 6)},
+		Doc{ID: 2, Title: "Lovelace Square", Text: "A park in the city, named after Ada Lovelace."}))
+	if h := ix.Search("ada lovelace", 2); h[0].ID != 1 {
+		t.Fatalf("got %q first", h[0].Title)
+	}
+	defer func(w float64) { TitleWeight = w }(TitleWeight)
+	TitleWeight = 0
+	if h := ix.Search("ada lovelace", 2); h[0].ID != 2 {
+		t.Fatal("the example does not need the title score, so it tests nothing")
+	}
+}
+
+func TestSnippetSourceKeepsWholeCharacters(t *testing.T) {
+	ix := Build([]Doc{{ID: 1, Title: "x", Text: strings.Repeat("a", SnippetSource-1) + "\u00e9 end"}})
+	if s := ix.Docs[0].Text; !utf8.ValidString(s) || len(s) != SnippetSource-1 {
+		t.Fatalf("length %d, valid %v", len(s), utf8.ValidString(s))
 	}
 }
 
