@@ -275,3 +275,15 @@ func Load(r io.Reader) (*Index, error) {
 	}
 	return &ix, nil
 }
+
+// Engine adapts the index to shard.Server.Engine.
+func (ix *Index) Engine() func(q string, k int) []shard.Hit {
+	return func(q string, k int) []shard.Hit {
+		hits := ix.Search(q, k)
+		out := make([]shard.Hit, len(hits))
+		for i, h := range hits {
+			out[i] = shard.Hit{ID: uint64(h.ID), Score: h.Score, Title: h.Title, Snippet: h.Snippet}
+		}
+		return out
+	}
+}

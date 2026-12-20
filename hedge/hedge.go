@@ -287,6 +287,8 @@ type Stats struct {
 	SuppressedLimiter  atomic.Int64
 	ShedPrimaries      atomic.Int64
 	FailoversSkipped   atomic.Int64 // failovers not sent because NoFailover matched
+	Ejections          atomic.Int64 // replicas taken out of primary selection
+	PrimariesMoved     atomic.Int64 // primaries sent elsewhere because of an ejection
 	ExtraWins          atomic.Int64
 	FailoverWins       atomic.Int64 // subset of ExtraWins sent as failovers
 }
@@ -308,13 +310,21 @@ type ShardClient[Req, Resp any] struct {
 	// such as an overload rejection: in a cluster-wide overload the other
 	// replicas are overloaded too, and a failover only adds load.
 	NoFailover func(error) bool
-	Stats      *Stats
+	// Eject, if set with EjectFor > 0, reports errors after which the
+	// replica is taken out of primary selection for EjectFor (outlier
+	// ejection), such as a refused connection: a dead replica would
+	// otherwise get its share of primaries, and each would need a failover
+	// from the budget. When the time is up, the next primary probes it.
+	Eject    func(error) bool
+	EjectFor time.Duration
+	Stats    *Stats
 	// PickPrimary chooses the primary replica for a request; nil = round robin.
 	// A hash of the request id spreads load like round robin but sends the same
 	// request to the same replica in every run, which keeps experiments paired.
 	PickPrimary func(req Req) int
 
 	inflight []atomic.Int64
+	ejected  []atomic.Int64 // unix nanos until which a replica is not a primary
 	next     atomic.Uint64
 	once     sync.Once
 }
@@ -339,6 +349,7 @@ type Result[Resp any] struct {
 func (c *ShardClient[Req, Resp]) init() {
 	c.once.Do(func() {
 		c.inflight = make([]atomic.Int64, len(c.Replicas))
+		c.ejected = make([]atomic.Int64, len(c.Replicas))
 		if c.Stats == nil {
 			c.Stats = &Stats{}
 		}
@@ -371,6 +382,22 @@ func (c *ShardClient[Req, Resp]) pickCandidate(exclude int) int {
 		}
 	}
 	return best
+}
+
+// avoidEjected returns p, or, if p is ejected, the next replica that is
+// not. If all are ejected it returns p: some replica must be tried.
+func (c *ShardClient[Req, Resp]) avoidEjected(p int) int {
+	now := time.Now().UnixNano()
+	for i := 0; i < len(c.Replicas); i++ {
+		q := (p + i) % len(c.Replicas)
+		if c.ejected[q].Load() <= now {
+			if q != p {
+				c.Stats.PrimariesMoved.Add(1)
+			}
+			return q
+		}
+	}
+	return p
 }
 
 // send assumes the in-flight slot on i is already reserved.
@@ -408,6 +435,9 @@ func (c *ShardClient[Req, Resp]) Query(parent context.Context, req Req) (Result[
 		primary = c.PickPrimary(req) % len(c.Replicas)
 	} else {
 		primary = int(c.next.Add(1)-1) % len(c.Replicas)
+	}
+	if c.EjectFor > 0 {
+		primary = c.avoidEjected(primary)
 	}
 	c.Budget.OnPrimary()
 	c.ShardBudget.OnPrimary()
@@ -505,6 +535,11 @@ func (c *ShardClient[Req, Resp]) Query(parent context.Context, req Req) (Result[
 				return Result[Resp]{Value: r.val, Replica: r.replica, Extra: won, ExtraSent: extraSent}, nil
 			}
 			errs = append(errs, r.err)
+			if c.EjectFor > 0 && c.Eject != nil && c.Eject(r.err) {
+				if c.ejected[r.replica].Swap(time.Now().Add(c.EjectFor).UnixNano()) < time.Now().UnixNano() {
+					c.Stats.Ejections.Add(1)
+				}
+			}
 			if !extraSent && ctx.Err() == nil {
 				if c.NoFailover != nil && c.NoFailover(r.err) {
 					c.Stats.FailoversSkipped.Add(1)

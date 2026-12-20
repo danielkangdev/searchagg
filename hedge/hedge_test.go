@@ -484,3 +484,31 @@ func TestBreakerIgnoresEarlyParentCancel(t *testing.T) {
 		}
 	}
 }
+
+// A replica that refuses connections is taken out of primary selection, so
+// later requests do not each need a failover; it is probed again later.
+func TestEjectedReplicaGetsNoPrimaries(t *testing.T) {
+	refused := errors.New("connection refused")
+	a := &fake{delay: ms(1), err: refused, name: "a"}
+	b := &fake{delay: ms(1), name: "b"}
+	c := client(a, b)
+	c.Eject = func(err error) bool { return errors.Is(err, refused) }
+	c.EjectFor = 50 * time.Millisecond
+	c.PickPrimary = func(string) int { return 0 } // always a
+	if r, err := c.Query(context.Background(), "q"); err != nil || r.Value != "b" {
+		t.Fatalf("first query: %+v %v", r, err)
+	}
+	for i := 0; i < 10; i++ {
+		if r, err := c.Query(context.Background(), "q"); err != nil || r.Value != "b" || r.Extra {
+			t.Fatalf("query %d: %+v %v (want b as primary)", i, r, err)
+		}
+	}
+	if a.calls.Load() != 1 || c.Stats.Ejections.Load() != 1 || c.Stats.PrimariesMoved.Load() != 10 || c.Stats.Failovers.Load() != 1 {
+		t.Fatalf("calls on a %d, ejections %d, moved %d, failovers %d", a.calls.Load(), c.Stats.Ejections.Load(), c.Stats.PrimariesMoved.Load(), c.Stats.Failovers.Load())
+	}
+	time.Sleep(60 * time.Millisecond)
+	a.err = nil
+	if r, _ := c.Query(context.Background(), "q"); r.Value != "a" {
+		t.Fatalf("not probed after the ejection: %+v", r)
+	}
+}

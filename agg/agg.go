@@ -63,12 +63,17 @@ type Config struct {
 	// NoOverloadFailover sends no failover after a replica rejects a request
 	// as overloaded.
 	NoOverloadFailover bool
+	// EjectFor takes a replica out of primary selection for this long after
+	// a transport failure (refused or reset connection); 0 = never.
+	EjectFor time.Duration
 }
 
 type Hit struct {
-	ID    uint64  `json:"id"`
-	Score float64 `json:"s"`
-	Shard int     `json:"shard"`
+	ID      uint64  `json:"id"`
+	Score   float64 `json:"s"`
+	Shard   int     `json:"shard"`
+	Title   string  `json:"title,omitempty"`
+	Snippet string  `json:"snippet,omitempty"`
 }
 
 // Result is shared between coalesced callers and must not be modified;
@@ -180,6 +185,9 @@ func New(cfg Config) *Aggregator {
 				return func(r rpc.Request) int { return int(shard.Mix(r.RID^(s*0x9e3779b97f4a7c15)) % uint64(len(reps))) }
 			}(uint64(s)),
 		}
+		if cfg.EjectFor > 0 {
+			c.EjectFor, c.Eject = cfg.EjectFor, transportFailure
+		}
 		if cfg.NoOverloadFailover {
 			c.NoFailover = func(err error) bool { return errors.Is(err, rpc.ErrOverloaded) }
 		}
@@ -190,6 +198,14 @@ func New(cfg Config) *Aggregator {
 	}
 	a.registerMetrics()
 	return a
+}
+
+// transportFailure reports an error that says the replica cannot be reached,
+// as opposed to a reply (overloaded, server error) or our own deadline or
+// cancellation.
+func transportFailure(err error) bool {
+	return !errors.Is(err, rpc.ErrOverloaded) && !errors.Is(err, rpc.ErrServer) &&
+		!errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded)
 }
 
 // reporting passes the queueing delay a replica reports to admission control.
@@ -278,7 +294,7 @@ func (a *Aggregator) registerMetrics() {
 }
 
 // fanout queries every shard and merges the global top-K.
-func (a *Aggregator) fanout(ctx context.Context, qh, rid uint64) (*Result, error) {
+func (a *Aggregator) fanout(ctx context.Context, q string, qh, rid uint64) (*Result, error) {
 	start := time.Now()
 	if a.Admit != nil {
 		// Shed the whole query, before any RPC: rejecting it shard by shard
@@ -300,7 +316,7 @@ func (a *Aggregator) fanout(ctx context.Context, qh, rid uint64) (*Result, error
 	}
 	n := len(a.clients)
 	ch := make(chan sr, n)
-	req := rpc.Request{QH: qh, RID: rid, K: a.cfg.K}
+	req := rpc.Request{QH: qh, RID: rid, K: a.cfg.K, Q: q}
 	for s := range a.clients {
 		go func(s int) {
 			r, err := a.clients[s].Query(sctx, req)
@@ -320,10 +336,15 @@ func (a *Aggregator) fanout(ctx context.Context, qh, rid uint64) (*Result, error
 			continue
 		}
 		for _, h := range r.resp.Hits {
-			hits = append(hits, Hit{h.ID, h.Score, r.shard})
+			hits = append(hits, Hit{h.ID, h.Score, r.shard, h.Title, h.Snippet})
 		}
 	}
-	sort.Slice(hits, func(i, j int) bool { return hits[i].Score > hits[j].Score })
+	sort.Slice(hits, func(i, j int) bool {
+		if hits[i].Score != hits[j].Score {
+			return hits[i].Score > hits[j].Score
+		}
+		return hits[i].ID < hits[j].ID // same order as a single index
+	})
 	if len(hits) > a.cfg.K {
 		hits = hits[:a.cfg.K]
 	}
@@ -360,7 +381,7 @@ func (a *Aggregator) key(q string) string { return q + "|k=" + strconv.Itoa(a.cf
 func (a *Aggregator) search(ctx context.Context, q string, rid uint64, fresh, mayRetry bool) (*Result, error) {
 	qh := shard.HashString(q)
 	if !a.cfg.Coalesce {
-		r, err := a.fanout(ctx, qh, rid)
+		r, err := a.fanout(ctx, q, qh, rid)
 		if err != nil {
 			return nil, err
 		}
@@ -371,7 +392,7 @@ func (a *Aggregator) search(ctx context.Context, q string, rid uint64, fresh, ma
 	c, leader, err := a.group.Join(key, func() (*Result, error) {
 		lctx, cancel := context.WithDeadline(context.WithoutCancel(ctx), dl)
 		defer cancel()
-		r, err := a.fanout(lctx, qh, rid)
+		r, err := a.fanout(lctx, q, qh, rid)
 		if err == nil && r.Complete {
 			a.cache.Put(key, r) // partial results are never cached
 		}
@@ -466,7 +487,7 @@ func (a *Aggregator) fallback(ctx context.Context, key, q string, qh, rid uint64
 	if a.direct.TryAcquire(units) {
 		defer a.direct.Release(units)
 		a.coal["direct"].Inc()
-		r, err := a.fanout(ctx, qh, rid)
+		r, err := a.fanout(ctx, q, qh, rid)
 		if err != nil {
 			return nil, err
 		}

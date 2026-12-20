@@ -49,8 +49,10 @@ func Score(qh, doc uint64) float64 { return float64(Mix(qh^Mix(doc))>>11) / (1 <
 func ShardOf(doc uint64, n int) int { return int(Mix(doc^0x51ed27) % uint64(n)) }
 
 type Hit struct {
-	ID    uint64  `json:"id"`
-	Score float64 `json:"s"`
+	ID      uint64  `json:"id"`
+	Score   float64 `json:"s"`
+	Title   string  `json:"title,omitempty"`
+	Snippet string  `json:"snippet,omitempty"`
 }
 
 type Response struct {
@@ -88,7 +90,7 @@ func (ix *Index) TopK(qh uint64, k int) []Hit {
 			top[i] = top[i-1]
 			i--
 		}
-		top[i] = Hit{d, s}
+		top[i] = Hit{ID: d, Score: s}
 		if len(top) > k {
 			top = top[:k]
 		}
@@ -139,6 +141,11 @@ type Server struct {
 	Faults      *Faults
 	Phase       time.Duration
 	Stats       *Stats
+	// Engine, if set, answers the query for real (package search) in place
+	// of the simulation: no simulated service time and no injected faults.
+	// The worker queue, the concurrency limit, deadlines and load reports
+	// work as before; the service time is the time the search takes.
+	Engine func(q string, k int) []Hit
 
 	inflight  atomic.Int64
 	lastQueue atomic.Int64 // queueing delay of the last request that got a worker
@@ -315,7 +322,23 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}()
 	}
 
-	began := time.Now()                        // service starts here; equal to start without a queue
+	began := time.Now() // service starts here; equal to start without a queue
+	if s.Engine != nil {
+		if ctx.Err() != nil {
+			s.Stats.Canceled.Add(1)
+			http.Error(w, "cancelled", http.StatusGatewayTimeout)
+			return
+		}
+		hits := s.Engine(q.Get("q"), k)
+		if ctx.Err() != nil { // the caller has gone; the work is wasted
+			s.Stats.Canceled.Add(1)
+			http.Error(w, "cancelled", http.StatusGatewayTimeout)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(Response{Shard: s.Shard, Replica: s.Replica, Hits: hits})
+		return
+	}
 	d, hang, fail := s.serviceTime(rid, began) // faults as of service start, after any queueing
 	if fail {
 		http.Error(w, "replica error", http.StatusInternalServerError)

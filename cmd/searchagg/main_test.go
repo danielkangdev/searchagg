@@ -1,0 +1,131 @@
+package main
+
+import (
+	"context"
+	"math"
+	"math/rand"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"searchagg/search"
+	"searchagg/shard"
+	"searchagg/wiki"
+)
+
+func fixtureDocs(t *testing.T) []search.Doc {
+	f, err := os.Open("../../wiki/testdata/fixture.xml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	var docs []search.Doc
+	wiki.Read(f, func(a wiki.Article) error {
+		docs = append(docs, search.Doc{ID: a.ID, Title: a.Title, Text: a.Text})
+		return nil
+	})
+	return docs
+}
+
+// startCluster serves each shard of docs from two replicas over HTTP.
+func startCluster(t *testing.T, docs []search.Doc, shards int) ([][]string, []*httptest.Server) {
+	var addrs [][]string
+	var all []*httptest.Server
+	for s, ix := range search.BuildShards(docs, shards) {
+		var reps []string
+		for r := 0; r < 2; r++ {
+			srv := httptest.NewServer(&shard.Server{Shard: s, Replica: r, Workers: 2, MaxConcurrency: 64,
+				CheckCancel: true, Stats: &shard.Stats{}, Engine: ix.Engine()})
+			t.Cleanup(srv.Close)
+			reps = append(reps, srv.URL)
+			all = append(all, srv)
+		}
+		addrs = append(addrs, reps)
+	}
+	return addrs, all
+}
+
+func opts() options {
+	return options{Deadline: 2 * time.Second, K: 10, Hedge: true, Budget: 0.05, MaxMissing: 1, QueueLimit: 48}
+}
+
+// Through the real aggregator and HTTP shards, the answer equals a single
+// index of all documents: same documents, order and scores.
+func TestAggregatorEqualsSingleIndex(t *testing.T) {
+	docs := fixtureDocs(t)
+	single := search.Build(docs)
+	addrs, _ := startCluster(t, docs, 3)
+	a := newAggregator(addrs, opts())
+	rng := rand.New(rand.NewSource(1))
+	qs := []string{"moon earth orbit", "search engine index", "programming language", "coffee", "zzzz"}
+	for i := 0; i < 30; i++ {
+		d := docs[rng.Intn(len(docs))]
+		ts := search.Tokenize(d.Text)
+		qs = append(qs, ts[rng.Intn(len(ts))]+" "+ts[rng.Intn(len(ts))])
+	}
+	for i, q := range qs {
+		r, err := a.Search(context.Background(), q, uint64(i), true)
+		if err != nil {
+			t.Fatalf("%q: %v", q, err)
+		}
+		want := single.Search(q, 10)
+		if !r.Complete || len(r.Hits) != len(want) {
+			t.Fatalf("%q: complete %v, %d hits, want %d", q, r.Complete, len(r.Hits), len(want))
+		}
+		for j := range want {
+			if int(r.Hits[j].ID) != want[j].ID || math.Abs(r.Hits[j].Score-want[j].Score) > 1e-9 || r.Hits[j].Title != want[j].Title {
+				t.Fatalf("%q hit %d: got %d %q, want %d %q", q, j, r.Hits[j].ID, r.Hits[j].Title, want[j].ID, want[j].Title)
+			}
+		}
+	}
+}
+
+// With every replica of one shard down, the answer is partial: the other
+// shards' hits, and the missing shard named.
+func TestShardDownGivesPartialAnswer(t *testing.T) {
+	docs := fixtureDocs(t)
+	addrs, srvs := startCluster(t, docs, 3)
+	srvs[0].Close() // shard 0, both replicas
+	srvs[1].Close()
+	a := newAggregator(addrs, opts())
+	r, err := a.Search(context.Background(), "planet", 1, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Complete || r.Covered != 2 || len(r.Missing) != 1 || r.Missing[0] != 0 {
+		t.Fatalf("got complete %v covered %d missing %v", r.Complete, r.Covered, r.Missing)
+	}
+	for _, h := range r.Hits {
+		if search.ShardOf(int(h.ID), 3) == 0 {
+			t.Fatalf("hit %d from the dead shard", h.ID)
+		}
+	}
+}
+
+// One dead replica per shard: every answer is still complete (failover).
+func TestReplicaDownStillComplete(t *testing.T) {
+	docs := fixtureDocs(t)
+	addrs, srvs := startCluster(t, docs, 3)
+	srvs[0].Close()
+	srvs[3].Close()
+	srvs[5].Close()
+	a := newAggregator(addrs, opts())
+	for i := 0; i < 20; i++ {
+		r, err := a.Search(context.Background(), "water sun", uint64(i), true)
+		if err != nil || !r.Complete {
+			t.Fatalf("query %d: %+v %v", i, r, err)
+		}
+	}
+}
+
+func TestParseShards(t *testing.T) {
+	got, err := parseShards("a:1,b:1; c:2")
+	if err != nil || len(got) != 2 || strings.Join(got[0], " ") != "http://a:1 http://b:1" || got[1][0] != "http://c:2" {
+		t.Fatalf("%v %v", got, err)
+	}
+	if _, err := parseShards("a:1;;b"); err == nil {
+		t.Fatal("empty shard accepted")
+	}
+}

@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	neturl "net/url"
 	"strconv"
 	"sync/atomic"
 	"time"
@@ -28,6 +29,7 @@ type Request struct {
 	QH  uint64
 	RID uint64
 	K   int
+	Q   string // query text, for a real index (package search); empty in the simulation
 }
 
 var (
@@ -69,6 +71,9 @@ func (r *Replica) CallMeta(ctx context.Context, req Request) (shard.Response, Me
 	var out shard.Response
 	var meta Meta
 	url := r.Base + "/s?qh=" + strconv.FormatUint(req.QH, 10) + "&rid=" + strconv.FormatUint(req.RID, 10) + "&k=" + strconv.Itoa(req.K)
+	if req.Q != "" {
+		url += "&q=" + neturl.QueryEscape(req.Q)
+	}
 	hr, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return out, meta, err

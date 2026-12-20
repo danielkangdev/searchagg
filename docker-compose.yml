@@ -1,0 +1,42 @@
+# Real search demo: 3 shards x 2 replicas behind one aggregator.
+#
+#   docker compose up --build        # search page on http://localhost:8080/
+#
+# The index service builds data/shard-N.idx from data/articles.jsonl
+# (scripts/fetch-wiki.sh); without that file it indexes the small fixture.
+x-searchd: &searchd
+  build: .
+  volumes: ["./data:/data:ro"]
+  depends_on:
+    index: {condition: service_completed_successfully}
+  restart: "no"
+
+services:
+  index:
+    build: .
+    volumes: ["./data:/data"]
+    command:
+      - sh
+      - -c
+      - |
+        set -e
+        in=/data/articles.jsonl
+        if [ ! -s "$$in" ]; then
+          in=/tmp/fixture.jsonl
+          wikiload -in /fixture/fixture.xml -out "$$in" -min-chars 0
+        fi
+        mkdir -p /data/compose
+        indexer -in "$$in" -out /data/compose -shards 3
+
+  s0r0: {<<: *searchd, command: ["searchd", "-index", "/data/compose/shard-0.idx", "-shard", "0", "-replica", "0", "-addr", ":8100"]}
+  s0r1: {<<: *searchd, command: ["searchd", "-index", "/data/compose/shard-0.idx", "-shard", "0", "-replica", "1", "-addr", ":8100"]}
+  s1r0: {<<: *searchd, command: ["searchd", "-index", "/data/compose/shard-1.idx", "-shard", "1", "-replica", "0", "-addr", ":8100"]}
+  s1r1: {<<: *searchd, command: ["searchd", "-index", "/data/compose/shard-1.idx", "-shard", "1", "-replica", "1", "-addr", ":8100"]}
+  s2r0: {<<: *searchd, command: ["searchd", "-index", "/data/compose/shard-2.idx", "-shard", "2", "-replica", "0", "-addr", ":8100"]}
+  s2r1: {<<: *searchd, command: ["searchd", "-index", "/data/compose/shard-2.idx", "-shard", "2", "-replica", "1", "-addr", ":8100"]}
+
+  searchagg:
+    build: .
+    ports: ["8080:8080"]
+    depends_on: [s0r0, s0r1, s1r0, s1r1, s2r0, s2r1]
+    command: ["searchagg", "-addr", ":8080", "-shards", "s0r0:8100,s0r1:8100;s1r0:8100,s1r1:8100;s2r0:8100,s2r1:8100"]
