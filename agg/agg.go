@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"sync/atomic"
 	"time"
+	"unsafe"
 
 	"searchagg/admit"
 	"searchagg/coalesce"
@@ -63,6 +64,10 @@ type Config struct {
 	// NoOverloadFailover sends no failover after a replica rejects a request
 	// as overloaded.
 	NoOverloadFailover bool
+	// FailoverWithoutHedge keeps failover after an error when Hedge is off.
+	// Without it, Hedge = false sends no extra requests at all, which is the
+	// baseline of the simulated experiments.
+	FailoverWithoutHedge bool
 	// EjectFor takes a replica out of primary selection for this long after
 	// a transport failure (refused or reset connection); 0 = never.
 	EjectFor time.Duration
@@ -98,7 +103,7 @@ func (r *Result) Snapshot() int64 { return r.snapshot }
 func (r *Result) Bytes() int {
 	n := 8*len(r.Missing) + 96
 	for _, h := range r.Hits {
-		n += 24 + len(h.Title) + len(h.Snippet) // 24 as before for simulated hits, which have no text
+		n += int(unsafe.Sizeof(h)) + len(h.Title) + len(h.Snippet)
 	}
 	return n
 }
@@ -146,7 +151,7 @@ func New(cfg Config) *Aggregator {
 	a.cache = coalesce.NewCache[*Result](cfg.StaleBytes, cfg.StaleTTL)
 
 	inst := hedge.NewBudget(cfg.InstanceRatio, cfg.InstanceBurst)
-	if !cfg.Hedge {
+	if !cfg.Hedge && !cfg.FailoverWithoutHedge {
 		inst = hedge.NewBudget(0, 0) // baseline: no extra requests at all
 	}
 	if cfg.Admission != nil {
@@ -356,7 +361,9 @@ func (a *Aggregator) fanout(ctx context.Context, q string, qh, rid uint64) (*Res
 		return hits[i].ID < hits[j].ID // same order as a single index
 	})
 	if len(hits) > a.cfg.K {
-		hits = hits[:a.cfg.K]
+		// A copy: a slice would keep every shard's discarded hits and their
+		// text in memory for as long as the result is cached.
+		hits = append([]Hit(nil), hits[:a.cfg.K]...)
 	}
 	sort.Ints(missing)
 	if extras > 0 {

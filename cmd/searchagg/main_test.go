@@ -55,7 +55,7 @@ func startCluster(t *testing.T, docs []search.Doc, shards int) ([][]string, []*h
 }
 
 func opts() options {
-	return options{Deadline: 2 * time.Second, K: 10, Hedge: true, HedgeFloor: 5 * time.Millisecond, Budget: 0.05, MaxMissing: 1, QueueLimit: 48}
+	return options{Deadline: 2 * time.Second, K: 10, Hedge: true, Coalesce: true, HedgeFloor: 5 * time.Millisecond, Budget: 0.05, MaxMissing: 1, QueueLimit: 48}
 }
 
 // Through the real aggregator and HTTP shards, the answer equals a single
@@ -122,6 +122,20 @@ func TestReplicaDownStillComplete(t *testing.T) {
 	for i := 0; i < 20; i++ {
 		r, err := a.Search(context.Background(), "water sun", uint64(i), true)
 		if err != nil || !r.Complete {
+			t.Fatalf("query %d: %+v %v", i, r, err)
+		}
+	}
+}
+
+// Turning hedging off leaves failover on.
+func TestFailoverWithoutHedging(t *testing.T) {
+	addrs, srvs := startCluster(t, fixtureDocs(t), 1)
+	srvs[0].Close()
+	o := opts()
+	o.Hedge = false
+	a := newAggregator(addrs, o)
+	for i := 0; i < 10; i++ {
+		if r, err := a.Search(context.Background(), "water sun", uint64(i), true); err != nil || !r.Complete {
 			t.Fatalf("query %d: %+v %v", i, r, err)
 		}
 	}

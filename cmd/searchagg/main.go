@@ -25,6 +25,7 @@ type options struct {
 	Deadline   time.Duration
 	K          int
 	Hedge      bool
+	Coalesce   bool
 	HedgeFloor time.Duration
 	Budget     float64
 	MaxMissing int
@@ -74,11 +75,11 @@ func newAggregator(addrs [][]string, o options) *agg.Aggregator {
 	return agg.New(agg.Config{
 		Replicas: reps, K: o.K,
 		DefaultDeadline: o.Deadline, MergeReserve: 5 * time.Millisecond,
-		Hedge: o.Hedge, HedgeFloor: o.HedgeFloor,
+		Hedge: o.Hedge, FailoverWithoutHedge: true, HedgeFloor: o.HedgeFloor,
 		InstanceRatio: o.Budget, InstanceBurst: 64, ShardRatio: 0.2, ShardBurst: 4,
 		SatLimit: 16, QueueLimit: o.QueueLimit, Breaker: true, CensoredTracker: true,
 		Partial: o.MaxMissing > 0, MaxMissing: o.MaxMissing,
-		Coalesce: true, StallAfter: o.Deadline / 2, MaxFlightsPerKey: 2,
+		Coalesce: o.Coalesce, StallAfter: o.Deadline / 2, MaxFlightsPerKey: 2,
 		StaleTTL: 5 * time.Minute, StaleBytes: 32 << 20, DirectFetchRPCs: 128,
 		MinRetryBudget: o.Deadline / 4, RPCLimit: 8192,
 		Admission: adm, NoOverloadFailover: true, EjectFor: 2 * time.Second,
@@ -92,7 +93,8 @@ func main() {
 	shards := flag.String("shards", "", `replica addresses: "s0r0,s0r1;s1r0,s1r1" (";" between shards)`)
 	flag.DurationVar(&o.Deadline, "deadline", 300*time.Millisecond, "end-to-end deadline of a query")
 	flag.IntVar(&o.K, "k", 10, "results per query")
-	flag.BoolVar(&o.Hedge, "hedge", true, "hedge slow replicas")
+	flag.BoolVar(&o.Hedge, "hedge", true, "hedge slow replicas (failover after an error stays on)")
+	flag.BoolVar(&o.Coalesce, "coalesce", true, "share one fan-out between identical queries in flight, and fall back to a stale cache")
 	flag.DurationVar(&o.HedgeFloor, "hedge-floor", 5*time.Millisecond, "no hedge before this time")
 	flag.Float64Var(&o.Budget, "budget", 0.05, "hedge budget (extra/primary)")
 	flag.IntVar(&o.MaxMissing, "max-missing", 1, "shards a partial answer may lack (0 = only complete answers)")

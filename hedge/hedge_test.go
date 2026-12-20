@@ -512,3 +512,25 @@ func TestEjectedReplicaGetsNoPrimaries(t *testing.T) {
 		t.Fatalf("not probed after the ejection: %+v", r)
 	}
 }
+
+// A slow primary is not hedged to an ejected replica, which would only fail
+// and use up budget.
+func TestNoHedgeToEjectedReplica(t *testing.T) {
+	refused := errors.New("connection refused")
+	a := &fake{delay: ms(1), err: refused, name: "a"}
+	b := &fake{delay: ms(1), name: "b"}
+	c := client(a, b)
+	c.Eject = func(err error) bool { return errors.Is(err, refused) }
+	c.EjectFor = time.Minute
+	c.PickPrimary = func(string) int { return 0 }
+	if _, err := c.Query(context.Background(), "q"); err != nil {
+		t.Fatal(err)
+	}
+	b.delay = ms(80) // far beyond the hedge delay
+	if r, err := c.Query(context.Background(), "q"); err != nil || r.Value != "b" || r.ExtraSent {
+		t.Fatalf("%+v %v", r, err)
+	}
+	if a.calls.Load() != 1 || c.Stats.SuppressedNoTarget.Load() != 1 {
+		t.Fatalf("calls on the dead replica %d, suppressed %d", a.calls.Load(), c.Stats.SuppressedNoTarget.Load())
+	}
+}

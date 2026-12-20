@@ -371,10 +371,14 @@ func (c *ShardClient[Req, Resp]) reserve(i int, limit int64) bool {
 	}
 }
 
+// pickCandidate returns the least loaded other replica for a hedge or a
+// failover, or -1. An ejected replica is no candidate: the extra request
+// would fail and waste budget.
 func (c *ShardClient[Req, Resp]) pickCandidate(exclude int) int {
 	best, bestLoad := -1, int64(0)
+	now := time.Now().UnixNano()
 	for i := range c.Replicas {
-		if i == exclude {
+		if i == exclude || c.ejected[i].Load() > now {
 			continue
 		}
 		if l := c.inflight[i].Load(); best == -1 || l < bestLoad {
