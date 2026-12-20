@@ -110,6 +110,7 @@ func main() {
 	mux := http.NewServeMux()
 	mux.Handle("/search", a)
 	mux.Handle("/metrics", a)
+	mux.Handle("/", page(a))
 	fmt.Printf("aggregator on %s: %d shards, deadline %v, admission %v\n", *addr, len(addrs), o.Deadline, o.Admit)
 	srv := &http.Server{Addr: *addr, Handler: mux, ReadHeaderTimeout: 5 * time.Second}
 	if err := srv.ListenAndServe(); err != nil {

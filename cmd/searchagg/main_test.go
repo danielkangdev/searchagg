@@ -129,3 +129,24 @@ func TestParseShards(t *testing.T) {
 		t.Fatal("empty shard accepted")
 	}
 }
+
+// The search page shows titles, escaped snippets and how many shards answered.
+func TestSearchPage(t *testing.T) {
+	addrs, _ := startCluster(t, fixtureDocs(t), 3)
+	h := page(newAggregator(addrs, opts()))
+	get := func(url string) (int, string) {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest("GET", url, nil))
+		return rec.Code, rec.Body.String()
+	}
+	code, body := get("/?q=inverted+index")
+	if code != 200 || !strings.Contains(body, "<h2>Inverted index</h2>") || !strings.Contains(body, "3 of 3 shards answered") {
+		t.Fatalf("code %d, body:\n%s", code, body)
+	}
+	if _, body = get("/?q=%3Cscript%3E"); strings.Contains(body, "<script>") {
+		t.Fatal("query not escaped")
+	}
+	if code, _ = get("/nothing"); code != 404 {
+		t.Fatalf("unknown path: %d", code)
+	}
+}

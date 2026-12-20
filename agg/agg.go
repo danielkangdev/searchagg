@@ -92,7 +92,13 @@ type Result struct {
 }
 
 func (r *Result) Snapshot() int64 { return r.snapshot }
-func (r *Result) Bytes() int      { return 24*len(r.Hits) + 8*len(r.Missing) + 96 }
+func (r *Result) Bytes() int {
+	n := 8*len(r.Missing) + 96
+	for _, h := range r.Hits {
+		n += 56 + len(h.Title) + len(h.Snippet)
+	}
+	return n
+}
 
 func (r *Result) withRole(role string) *Result { c := *r; c.Role = role; return &c }
 
