@@ -22,6 +22,12 @@ term frequency), plus per document its title, length and the first 2000
 bytes of text for snippets. Terms come from `search.Tokenize`: lowercase
 runs of letters and digits, minus a short stop-word list.
 
+**Title score.** A document's score is the BM25 score of title and text
+together plus a weight times the BM25 score of the title alone. Without it,
+"albert einstein" ranked short articles that mention him above his own, long
+one. The weight was chosen with `cmd/evalsearch` on half of the dump's
+redirects (names with a known right article) and is reported on the other.
+
 **Global statistics.** BM25 needs the number of documents, the average
 document length and each term's document frequency. If every shard used
 its own, the same document would score differently depending on its
@@ -41,8 +47,13 @@ documents would mean re-indexing, or exchanging statistics at query time.
 request without an ID gets one; the ID picks the primary replica of each
 shard, so a fixed ID would send everything to the same replicas.
 
-**2. Admission control** (`admit/admit.go`). Before any shard request, the
-query must fit under a limit on fan-outs in flight. The limit grows while
+**2. Coalescing** (`coalesce/`). Identical queries in flight share one
+fan-out, and with it the outcome: if that fan-out is shed, so are the
+queries waiting for it. Complete answers go into a small stale cache used
+only when the service is overloaded or failing.
+
+**3. Admission control** (`admit/admit.go`). Before any shard request, the
+fan-out must fit under a limit on fan-outs in flight. The limit grows while
 the replicas report short queues and shrinks when the median replica's
 queueing delay passes a target. A query that does not fit is shed whole:
 answered from the stale cache if possible, else a 503. *Trade-off:* a
@@ -51,10 +62,6 @@ needs every shard; random rejection by each of K shards would ruin almost
 every query. The median ignores one slow replica, but also one overloaded
 shard (`admit_test.go` shows both); the load test compares it with the
 largest replica delay.
-
-**3. Coalescing** (`coalesce/`). Identical queries in flight share one
-fan-out; complete answers go into a small stale cache used only when the
-service is overloaded or failing.
 
 **4. Fan-out** (`agg.fanout`, `hedge/hedge.go`). One `ShardClient` per
 shard sends the request to a primary replica
@@ -69,7 +76,7 @@ shard sends the request to a primary replica
 - *Failover and ejection:* a failed request is retried on another replica
   within a per-shard budget. A replica whose connection fails is kept out
   of primary selection for 2 s; after that it gets traffic again, which
-  works as the recovery probe. An overloaded replica (503) gets no failover,
+  works as the recovery probe. It gets no hedges or failovers meanwhile. An overloaded replica (503) gets no failover,
   so that overload is not spread.
 
 **5. The shard** (`cmd/searchd`, `shard/shard.go`). Each replica is a
@@ -79,7 +86,7 @@ queue). The time spent waiting is reported back in `X-Queue-Delay`: the
 admission signal. The worker runs `search.Index.SearchContext`:
 - for each query term, walk its postings and add the BM25 term score
   (k1 = 1.2, b = 0.75) to the document's accumulator;
-- check every 1024 postings whether the caller has gone (hedge lost,
+- check at the start and every 1024 postings whether the caller has gone (hedge lost,
   deadline passed), and stop if so, to free the CPU;
 - keep the best k in a size-k heap, ties broken by the smaller document
   ID, and build a snippet of about 30 words around the first query term.
@@ -92,8 +99,8 @@ smaller ID, so the result is the same as a single index. If shards are
 missing, the answer is returned as partial when at most one is missing
 (`-max-missing`), with the missing shards named; otherwise it is an
 error. *Trade-off:* a partial answer is fast and available but loses that
-shard's documents; the load test reports how much of the true top 10 it
-kept.
+shard's documents; the load test reports how much of the true top 10
+the partial answers kept.
 
 **7. Back to the admission controller.** Every reply carries its queueing
 delay; an expired request or a 503 counts as a long wait. These feed the
@@ -106,6 +113,7 @@ next window's limit.
 | `wiki/wiki.go` | dump reader, wikitext stripper, link texts |
 | `search/search.go` | tokenizer, index, BM25, top-k, snippets, shards, save/load |
 | `cmd/wikiload`, `cmd/indexer` | dump to articles and queries; articles to shard files |
+| `cmd/evalsearch` | ranking quality on redirects |
 | `cmd/searchd` | one replica of one shard over HTTP |
 | `shard/shard.go` | replica server: slots, worker queue, deadlines, reports |
 | `rpc/rpc.go` | aggregator's HTTP client for one replica |

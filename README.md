@@ -112,6 +112,8 @@ replica dies (a unit test shows that it does in principle;
 - cmd/searchd   one replica of one shard over HTTP
 - cmd/searchagg the aggregator, with /search, /metrics and the search page
 - cmd/realload  open-loop load generator for the real cluster
+- cmd/evalsearch ranking quality on redirects, and how the title weight was chosen
+- cmd/browser   the whole cluster compiled to WebAssembly, to run inside a web page
 - scripts/   fetch-wiki.sh, local-cluster.sh, kill-demo.sh, real-load.sh
 - hedge/     per-shard state machine: hedge + failover, instance and per-shard
              budgets, CAS-reserved replica slots, server load signal,
