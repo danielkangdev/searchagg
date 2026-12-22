@@ -27,7 +27,7 @@
   <img alt="Complete answers as load grows: 99.6% at 1,200 queries per second, 96.0% at 1,500, 91.9% at 1,800. After one copy of a shard is killed: 99.9% at 840 per second and 93.4% at 1,260, against 100.0% and 96.8% before. In an overload of 1,600 per second: 25.8% and 24.9% unprotected, 61.7% and 86.0% protected. Hedging raised p99 from 13 to 57 ms." src="docs/img/results-light.svg">
 </picture>
 
-An answer counts as complete when every shard replied within 300 ms. All of this ran on one 12-CPU laptop, with nothing simulated.
+An answer counts as complete when every shard replied within 300 ms. The load tests used 4 shards with 2 copies each (the demo above has 3 shards), all on one 12-CPU laptop, with nothing simulated.
 
 - **Load.** 1,200 queries/s held in all four ramps, with a median of 2–7 ms and a p99 of 9–107 ms.
 - **A killed copy.** The other copy takes over its load, so spare capacity decides how well that goes.
