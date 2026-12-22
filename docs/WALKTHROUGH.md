@@ -2,7 +2,8 @@
 
 How a query travels through the real search engine, which file does what,
 and the trade-offs behind each step. (The simulated experiments use the
-same aggregator with simulated shards; see the README.)
+same aggregator with simulated shards; see
+[EXPERIMENTS.md](EXPERIMENTS.md).)
 
 ## Before any query: building the index
 
@@ -71,8 +72,8 @@ shard sends the request to a primary replica
   budget of about 5% extra requests; the first answer wins and the other is
   cancelled. *Trade-off:* hedging cuts the tail when one replica is slow
   (a pause, a busy neighbour); it cannot help a query that is slow on every
-  replica, such as a very common term, and then only adds load. Whether it
-  helps on real queries is one of the open measurements.
+  replica, such as a very common term, and then only adds load. It did
+  not help in the real load test.
 - *Failover and ejection:* a failed request is retried on another replica
   within a per-shard budget. A replica whose connection fails is kept out
   of primary selection for 2 s; after that it gets traffic again, which

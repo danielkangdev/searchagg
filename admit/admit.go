@@ -15,7 +15,7 @@
 // replica's mean delay instead. The minimum lets the limit rise further
 // during an overload (the limit itself lets the shard queues drain between
 // bursts of fan-outs), which admits more: on seed 11 it answered more queries
-// within the deadline than the mean, with slower answers (see the README).
+// within the deadline than the mean, with slower answers (see docs/EXPERIMENTS.md).
 //
 // Update, once per window with at least one report:
 //   - signal <= Target: limit += Increase, but only if the window's peak in
