@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Failure demo: send queries to a running cluster, kill one replica of shard 1,
 # then its other replica (the whole shard), and print what the answers look
-# like each second: complete, partial (a shard missing), shed, or error.
+# like each second: complete, partial (a shard missing), cached (an older
+# complete answer), shed, or error.
 #
 #   scripts/local-cluster.sh &          # then, in another terminal:
 #   scripts/kill-demo.sh                # kills local processes by pid file
@@ -39,6 +40,7 @@ for w in 1 2 3 4; do
 			i=$((i + 1))
 			body=$(curl -s -m 2 -G "$URL/search" --data-urlencode "q=$q" || true)
 			case $body in
+			*'"stale":true'*) r=cached ;; # first: it also says "complete":true
 			*'"complete":true'*) r=complete ;;
 			*'"complete":false'*) r=partial ;;
 			*'"shed":true'*) r=shed ;;
@@ -50,12 +52,12 @@ for w in 1 2 3 4; do
 done
 
 start=$(date +%s)
-printf '%-8s %9s %8s %5s %6s\n' time complete partial shed error
+printf '%-8s %9s %8s %7s %5s %6s\n' time complete partial cached shed error
 for ((t = 1; t <= END_AT; t++)); do
 	sleep 1
 	f="$out/$((start + t - 1))"
 	c() { grep -cx "$1" "$f" 2>/dev/null || true; }
-	printf '%-8s %9s %8s %5s %6s\n' "${t}s" "$(c complete)" "$(c partial)" "$(c shed)" "$(c error)"
+	printf '%-8s %9s %8s %7s %5s %6s\n' "${t}s" "$(c complete)" "$(c partial)" "$(c cached)" "$(c shed)" "$(c error)"
 	if [ "$t" -eq "$KILL1_AT" ]; then kill_replica 1 0; fi
 	if [ "$t" -eq "$KILL2_AT" ]; then kill_replica 1 1; fi
 done

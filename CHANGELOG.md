@@ -4,6 +4,8 @@
 
 ### Fixed
 
+- `scripts/kill-demo.sh` counted older answers from the cache as complete. They
+  now have their own column.
 - `/metrics`: a histogram's buckets, `_sum` and `_count` now come from one
   consistent snapshot. Before, a request that finished during a scrape could
   make `_count` larger than the `+Inf` bucket, which the Prometheus text format

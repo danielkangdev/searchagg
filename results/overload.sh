@@ -21,7 +21,7 @@ mkdir -p $OUT
 LOG=$OUT/block-$1.log
 run() { echo "== $*" >> $LOG; $B "$@" $EXTRA -out $OUT >> $LOG 2>&1; }
 
-# Queueing model calibrated for overload (README, "Overload"): 16 shards x 3
+# Queueing model calibrated for overload (docs/EXPERIMENTS.md, "Overload"): 16 shards x 3
 # replicas, 2 workers each, median service 120 ms, deadline 1 s, distinct
 # queries, 22 -> 90 -> 22 qps (about half, then twice, the capacity).
 Q="-uniform -shards 16 -workers 2 -max-missing 1 -outage-rate 0 -median 120ms -deadline 1s"
