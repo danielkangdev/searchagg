@@ -1,6 +1,30 @@
 # Changelog
 
-## Unreleased
+## v0.2.0 (2026-12-22)
+
+### Added
+
+- A real search engine behind the aggregator: an inverted index with BM25
+  ranking, a title weight and snippets, in `search/`.
+- A loader for Simple English Wikipedia dumps, and commands to build the shard
+  indexes (`indexer`), serve them (`searchd`) and search them (`searchagg`).
+- A search page, and `docker compose up` for a cluster of 3 shards with 2
+  copies each. `scripts/kill-demo.sh` stops a copy, then the whole shard.
+- Admission control: a limit on searches in progress that follows the queueing
+  delay the shards report. A refused query gets an older cached answer if there
+  is one.
+- Copies that cannot be reached are skipped for a short time.
+- An open-loop load test of the real cluster (`scripts/real-load.sh`), with its
+  results in `results/real/`.
+
+### Changed
+
+- The simulated shards can have a bounded worker queue, so the simulated
+  cluster can be overloaded too.
+- The hedge delay can count primaries that were cancelled by a hedge.
+  `searchagg` has this on; the simulated benchmark has it as an option.
+- Hits with the same score are ordered by document ID.
+- The README is shorter. The experiments and the reference moved to `docs/`.
 
 ### Fixed
 
