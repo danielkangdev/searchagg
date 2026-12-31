@@ -1,51 +1,57 @@
-<h1 align="center">SearchAgg</h1>
+# SearchAgg
 
-<p align="center"><b>A sharded search engine in Go that keeps answering when its machines are slow, overloaded or gone.</b></p>
+**A sharded search engine in Go that keeps answering when its machines are slow, overloaded or gone.**
 
-<p align="center">
-  <a href="https://github.com/danielkangdev/searchagg/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/danielkangdev/searchagg/actions/workflows/ci.yml/badge.svg?branch=main"></a>
-  <a href="https://github.com/danielkangdev/searchagg/releases"><img alt="Release" src="https://img.shields.io/github/v/release/danielkangdev/searchagg"></a>
-  <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-blue.svg"></a>
-  <a href="go.mod"><img alt="Go 1.24" src="https://img.shields.io/badge/Go-1.24-00ADD8?logo=go&logoColor=white"></a>
-  <a href="go.mod"><img alt="Dependencies: none, standard library only" src="https://img.shields.io/badge/dependencies-none-brightgreen"></a>
-  <img alt="Metrics in Prometheus format" src="https://img.shields.io/badge/metrics-Prometheus%20format-E6522C?logo=prometheus&logoColor=white">
-  <img alt="Docker Compose" src="https://img.shields.io/badge/Docker-Compose-2496ED?logo=docker&logoColor=white">
-</p>
-
-<p align="center"><a href="#demo">Demo</a> · <a href="#results">Results</a> · <a href="#how-it-works">How it works</a> · <a href="#quick-start">Quick start</a> · <a href="docs/WALKTHROUGH.md">Walkthrough</a> · <a href="docs/EXPERIMENTS.md">Experiments</a> · <a href="docs/REFERENCE.md">Reference</a></p>
-
-## Demo
-
-[![Browser recording: a search for black hole finds the article Black hole first, with 3 of 3 shards answering. After one copy of shard 1 is killed the results are the same. After the other copy is killed the page still answers, says that shard 1 is missing, and the article Black hole is gone. With one copy started again it is back.](docs/img/demo.gif)](docs/img/demo.mp4)
-
-*220,392 Wikipedia articles, split over 3 shards with 2 copies of each. Killing one copy changes nothing. With both copies of shard 1 dead, the page still answers and says what is missing. The kills are real; the bar with the commands was added for the recording. Text from [Simple English Wikipedia](https://simple.wikipedia.org/wiki/Black_hole), [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/).*
-
-## Results
+[![CI](https://github.com/danielkangdev/searchagg/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/danielkangdev/searchagg/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/danielkangdev/searchagg?color=0f7b63)](https://github.com/danielkangdev/searchagg/releases)
+[![Dependencies: none](https://img.shields.io/badge/dependencies-none-0f7b63)](go.mod)
+[![License: MIT](https://img.shields.io/badge/license-MIT-0f7b63)](LICENSE)
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/img/results-dark.svg">
-  <img alt="Complete answers as load grows: 99.6% at 1,200 queries per second, 96.0% at 1,500, 91.9% at 1,800. After one copy of a shard is killed: 99.9% at 840 per second and 93.4% at 1,260, against 100.0% and 96.8% before. In an overload of 1,600 per second: 25.8% and 24.9% unprotected, 61.7% and 86.0% protected. Hedging raised p99 from 13 to 57 ms." src="docs/img/results-light.svg">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/img/killed-dark.svg">
+  <img alt="Four shards with two copies each, at 840 queries per second. With every copy up, 100.0% of the answers are complete. With one copy of shard 1 killed, 99.9%. With both copies killed, every query still gets an answer, which keeps 76% of the best ten results." src="docs/img/killed-light.svg">
 </picture>
 
-An answer counts as complete when every shard replied within 300 ms. The load tests used 4 shards with 2 copies each (the demo above has 3 shards), all on one 12-CPU laptop, with nothing simulated.
+It searches 220,392 Wikipedia articles. The index, the BM25 ranking, failover and overload protection are written from scratch with the Go standard library.
 
-- **Load.** 1,200 queries/s held in all four ramps, with a median of 2–7 ms and a p99 of 9–107 ms.
-- **A killed copy.** The other copy takes over its load, so spare capacity decides how well that goes.
-- **Overload.** At twice what half the CPUs can serve, admission control turns queries away early so that the rest finish in time. In the two protected runs, 5,163 and 979 of about 48,000 queries got neither a fresh nor an older answer, against 19,042 and 19,501 without protection.
-- **Hedging did not help.** Asking a second copy when the first is slow made p99 worse in all five pairs of runs. It helped a lot only in a simulation with slow copies added on purpose.
+[Quick start](#quick-start) | [Walkthrough of the code](docs/WALKTHROUGH.md) | [Experiments](docs/EXPERIMENTS.md) | [Reference](docs/REFERENCE.md)
 
-The method, all tables, the runs that do not count and the simulated experiments are in [docs/EXPERIMENTS.md](docs/EXPERIMENTS.md).
+## See it happen
 
-## How it works
+[![Browser recording: a search for black hole finds the article Black hole first, with 4 of 4 shards answering. After one copy of shard 2 is killed the results are the same. After the other copy is killed the page still answers, says that shard 2 is missing, and the article Black hole is gone. With one copy started again it is back.](docs/img/demo.gif)](docs/img/demo.mp4)
+
+*4 shards with 2 copies of each, as separate processes. The kills are real; the bar with the commands was added for the recording. Text from [Simple English Wikipedia](https://simple.wikipedia.org/wiki/Black_hole), [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/).*
+
+## The path of a query
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/img/query-dark.svg">
-  <img alt="Identical queries are searched once. If there is no room under the limit on searches in progress, the query gets an older answer from the cache or is refused at once. Otherwise every shard is asked, using another copy if one is slow or dead, and the best ten results of all shards are merged into a complete answer, or a partial one that names the missing shard. The shards report their waiting times, which set the limit." src="docs/img/query-light.svg">
+  <img alt="Identical queries are searched once. If there is no room under the limit on searches in progress, the query is turned away early, with an older answer from the cache if there is one. Otherwise one copy of every shard is asked, or another copy if that one is slow or dead, and the best ten results of all shards are merged. How long queries wait at the shards sets the limit." src="docs/img/query-light.svg">
 </picture>
 
-The articles are split over several shards, and each shard runs as two copies. The shards report how long queries wait in their queues, and the limit on searches in progress follows those times.
+The articles are split over several shards, and each shard runs as two copies. If a whole shard is gone, the answer is partial and names it. [docs/WALKTHROUGH.md](docs/WALKTHROUGH.md) follows one query through the code and explains the trade-offs.
 
-The index, the BM25 ranking, failover and overload protection are written from scratch with the Go standard library. [docs/WALKTHROUGH.md](docs/WALKTHROUGH.md) follows one query through the code and explains the trade-offs.
+## Too many queries at once
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/img/overload-dark.svg">
+  <img alt="Complete answers in an overload of 1,600 queries per second: 25.8% and 24.9% in the two unprotected runs, 61.7% and 86.0% in the two protected runs. Without protection about 40% of the queries got nothing in time." src="docs/img/overload-light.svg">
+</picture>
+
+Admission control turns queries away early so that the rest finish in time. In the two protected runs, 5,163 and 979 of about 48,000 queries got neither a fresh nor an older answer, against 19,042 and 19,501 without protection. The first unprotected run is left out because the load generator fell behind.
+
+## How much it can take
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/img/load-dark.svg">
+  <img alt="Lowest share of complete answers in the valid ramps: 99.6% at 1,200 queries per second, 96.0% at 1,500, 91.9% at 1,800. Hedging raised the median p99 from 13 to 57 ms and made it worse in all five pairs of runs." src="docs/img/load-light.svg">
+</picture>
+
+- **Load.** 1,200 queries/s held in all four ramps, with a median of 2–7 ms and a p99 of 9–107 ms.
+- **A killed copy under more load.** The other copy takes over, so spare capacity decides how well that goes. At 1,260 queries/s the lowest share of complete answers fell from 96.8% to 93.4%.
+- **Hedging did not help.** Asking a second copy when the first is slow made p99 worse in every pair. It helped a lot only in a simulation with slow copies added on purpose.
+
+An answer counts as complete when every shard replied within 300 ms. These tests used 4 shards with 2 copies each, all on one 12-CPU laptop, with nothing simulated. The method, all tables, the runs that do not count and the simulated experiments are in [docs/EXPERIMENTS.md](docs/EXPERIMENTS.md).
 
 ## Quick start
 

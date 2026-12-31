@@ -172,6 +172,30 @@ func TestSearchPage(t *testing.T) {
 	}
 }
 
+// With both copies of a shard gone the page still shows results, marks the
+// shard as gone and says which one is missing.
+func TestSearchPageNamesTheMissingShard(t *testing.T) {
+	addrs, srvs := startCluster(t, fixtureDocs(t), 3)
+	srvs[2].Close() // shard 1, both replicas
+	srvs[3].Close()
+	rec := httptest.NewRecorder()
+	page(newAggregator(addrs, opts())).ServeHTTP(rec, httptest.NewRequest("GET", "/?q=computer", nil))
+	body := rec.Body.String()
+	for _, want := range []string{"2 of 3 shards answered", `<i></i><i class="gone"></i><i></i>`, "shard 1 did not answer", `<div class="hit">`} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("no %q in:\n%s", want, body)
+		}
+	}
+}
+
+func TestMissingNames(t *testing.T) {
+	for want, missing := range map[string][]int{"shard 1": {1}, "shards 1 and 3": {1, 3}, "shards 0, 1 and 3": {0, 1, 3}} {
+		if got := (pageData{Missing: missing}).MissingNames(); got != want {
+			t.Errorf("%v: %q, want %q", missing, got, want)
+		}
+	}
+}
+
 // Queries that come without a request ID are spread over the replicas, and
 // queries that differ only in case, punctuation, repeats and stop words are
 // one query (one coalescing and cache key).
