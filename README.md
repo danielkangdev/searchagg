@@ -1,11 +1,23 @@
+<div align="center">
+
+<img alt="" src="docs/img/logo.svg" width="72">
+
 # SearchAgg
 
 **A sharded search engine in Go that keeps answering when its machines are slow, overloaded or gone.**
 
 [![CI](https://github.com/danielkangdev/searchagg/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/danielkangdev/searchagg/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/danielkangdev/searchagg?color=0f7b63)](https://github.com/danielkangdev/searchagg/releases)
-[![Dependencies: none](https://img.shields.io/badge/dependencies-none-0f7b63)](go.mod)
-[![License: MIT](https://img.shields.io/badge/license-MIT-0f7b63)](LICENSE)
+[![Release](https://img.shields.io/github/v/release/danielkangdev/searchagg)](https://github.com/danielkangdev/searchagg/releases)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+
+[![Go 1.24](https://img.shields.io/badge/Go-1.24-00ADD8?logo=go&logoColor=white)](go.mod)
+[![Dependencies: none, standard library only](https://img.shields.io/badge/dependencies-none-brightgreen)](go.mod)
+[![Docker Compose](https://img.shields.io/badge/Docker-Compose-2496ED?logo=docker&logoColor=white)](docker-compose.yml)
+![Metrics in Prometheus format](https://img.shields.io/badge/metrics-Prometheus%20format-E6522C?logo=prometheus&logoColor=white)
+
+[Quick start](#quick-start) | [Walkthrough of the code](docs/WALKTHROUGH.md) | [Experiments](docs/EXPERIMENTS.md) | [Reference](docs/REFERENCE.md)
+
+</div>
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/img/killed-dark.svg">
@@ -13,8 +25,6 @@
 </picture>
 
 It searches 220,392 Wikipedia articles. The index, the BM25 ranking, failover and overload protection are written from scratch with the Go standard library.
-
-[Quick start](#quick-start) | [Walkthrough of the code](docs/WALKTHROUGH.md) | [Experiments](docs/EXPERIMENTS.md) | [Reference](docs/REFERENCE.md)
 
 ## See it happen
 
@@ -30,6 +40,18 @@ It searches 220,392 Wikipedia articles. The index, the BM25 ranking, failover an
 </picture>
 
 The articles are split over several shards, and each shard runs as two copies. If a whole shard is gone, the answer is partial and names it. [docs/WALKTHROUGH.md](docs/WALKTHROUGH.md) follows one query through the code and explains the trade-offs.
+
+## Features
+
+| Feature | What you get |
+| --- | --- |
+| **Search** | An inverted index with BM25 ranking, extra weight for titles, and snippets. |
+| **Failover** | Every shard runs as several copies. A copy that cannot be reached is skipped for a short time. |
+| **Partial&nbsp;answers** | If a whole shard is gone or too slow, you get the rest and the name of the missing shard. |
+| **Overload&nbsp;protection** | A limit on searches in progress that adjusts itself to how long queries wait. |
+| **Shared&nbsp;work** | Identical queries are searched once, and an older answer can fill in when a search fails. |
+| **Hedging** | Asks a second copy when the first is slow, within a budget. `-hedge=false` turns it off. |
+| **Operations** | A search page, a JSON API and Prometheus metrics. |
 
 ## Too many queries at once
 
@@ -70,7 +92,11 @@ sh scripts/fetch-wiki.sh
 docker compose up --build
 ```
 
-Running without Docker, the JSON API and the load tests are in [docs/REFERENCE.md](docs/REFERENCE.md).
+## Documentation
+
+- [Walkthrough](docs/WALKTHROUGH.md): one query through the code, step by step
+- [Experiments](docs/EXPERIMENTS.md): the load tests and simulations, with the runs that do not count
+- [Reference](docs/REFERENCE.md): running without Docker, the JSON API and the code layout
 
 ## Limits
 

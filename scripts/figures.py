@@ -21,9 +21,9 @@ WIDTH = 820  # GitHub shows a README about this wide, so text keeps its size
 FONT = "-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif"
 THEMES = {
     "light": {"bg": "#ffffff", "ink": "#10241f", "soft": "#55695f", "line": "#d3ddd8", "up": "#0f7b63",
-              "mid": "#6dbfa9", "pale": "#d5ebe4", "lost": "#d1490c", "none": "#eceff0", "on": "#ffffff"},
+              "mid": "#6dbfa9", "pale": "#d5ebe4", "old": "#f2bd4e", "lost": "#d1490c", "none": "#eceff0", "on": "#ffffff"},
     "dark": {"bg": "#0d1117", "ink": "#edf5f2", "soft": "#9db0a8", "line": "#34433d", "up": "#35b894",
-             "mid": "#217a63", "pale": "#143a30", "lost": "#ff7a3d", "none": "#262d33", "on": "#0d1117"},
+             "mid": "#217a63", "pale": "#143a30", "old": "#dba43a", "lost": "#ff7a3d", "none": "#262d33", "on": "#0d1117"},
 }
 
 
@@ -160,7 +160,7 @@ def overload(theme):
     """Of every hundred queries in an overload, what came back."""
     rows = overload_data()
     g = Svg(300, theme, "What a hundred queries got in an overload, without and with protection")
-    kinds = [("up", "complete, in time"), ("mid", "partial"), ("pale", "an older answer"), ("none", "nothing, or too late")]
+    kinds = [("up", "complete, in time"), ("mid", "partial"), ("old", "an older answer"), ("none", "nothing, or too late")]
     x = 16
     for color, name in kinds:
         g.rect(x, 18, 14, 14, color)
