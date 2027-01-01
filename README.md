@@ -85,6 +85,13 @@ docker compose kill s1r0           # in a second terminal: kill one copy of shar
 docker compose kill s1r1           # and the other copy
 ```
 
+To try it without cloning or building, download one file and run the published image:
+
+```bash
+curl -O https://raw.githubusercontent.com/danielkangdev/searchagg/main/docker-compose.image.yml
+docker compose -f docker-compose.image.yml up
+```
+
 To search Wikipedia instead, download it first (needs Go 1.24, about 360 MB):
 
 ```bash

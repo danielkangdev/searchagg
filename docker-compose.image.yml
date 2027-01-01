@@ -1,0 +1,42 @@
+# SearchAgg from the published image: no clone, no build. This file is all you need.
+#
+#   docker compose -f docker-compose.image.yml up          # http://localhost:8080/
+#   docker compose -f docker-compose.image.yml down -v     # stop and delete the index
+#
+# It searches the small test set. To build from source, or to search Wikipedia,
+# use docker-compose.yml.
+name: searchagg-image
+
+x-searchd: &searchd
+  image: &image ghcr.io/danielkangdev/searchagg:${SEARCHAGG_VERSION:-latest}
+  volumes: ["index:/data:ro"]
+  depends_on:
+    index: {condition: service_completed_successfully}
+
+services:
+  index:
+    image: *image
+    volumes: ["index:/data"]
+    command:
+      - sh
+      - -c
+      - |
+        set -e
+        wikiload -in /fixture/fixture.xml -out /tmp/fixture.jsonl -min-chars 0
+        indexer -in /tmp/fixture.jsonl -out /data -shards 3
+
+  s0r0: {<<: *searchd, command: ["searchd", "-index", "/data/shard-0.idx", "-shard", "0", "-replica", "0", "-addr", ":8100"]}
+  s0r1: {<<: *searchd, command: ["searchd", "-index", "/data/shard-0.idx", "-shard", "0", "-replica", "1", "-addr", ":8100"]}
+  s1r0: {<<: *searchd, command: ["searchd", "-index", "/data/shard-1.idx", "-shard", "1", "-replica", "0", "-addr", ":8100"]}
+  s1r1: {<<: *searchd, command: ["searchd", "-index", "/data/shard-1.idx", "-shard", "1", "-replica", "1", "-addr", ":8100"]}
+  s2r0: {<<: *searchd, command: ["searchd", "-index", "/data/shard-2.idx", "-shard", "2", "-replica", "0", "-addr", ":8100"]}
+  s2r1: {<<: *searchd, command: ["searchd", "-index", "/data/shard-2.idx", "-shard", "2", "-replica", "1", "-addr", ":8100"]}
+
+  searchagg:
+    image: *image
+    ports: ["8080:8080"]
+    depends_on: [s0r0, s0r1, s1r0, s1r1, s2r0, s2r1]
+    command: ["searchagg", "-addr", ":8080", "-shards", "s0r0:8100,s0r1:8100;s1r0:8100,s1r1:8100;s2r0:8100,s2r1:8100"]
+
+volumes:
+  index:
