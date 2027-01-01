@@ -1,5 +1,18 @@
 # Changelog
 
+## v0.2.1 (2026-12-31)
+
+### Added
+
+- A Docker image for amd64 and arm64 on `ghcr.io/danielkangdev/searchagg`, and
+  `docker-compose.image.yml` to start the cluster from it without cloning.
+
+### Changed
+
+- The search page shows one square per shard and says which shard did not
+  answer. It has a dark mode, a phone layout and example searches.
+- The README figures are drawn from the files in `results/`.
+
 ## v0.2.0 (2026-12-22)
 
 ### Added
